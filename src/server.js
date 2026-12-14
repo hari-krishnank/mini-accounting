@@ -5,8 +5,12 @@ import { logger } from './utils/logger.js';
 
 async function main() {
   const mode = await connectDb();
-  // From P1 on: when mode === 'memory', run the seed here so the app has data to log in with.
-  void mode;
+  if (mode === 'memory') {
+    // The in-memory database starts empty: load the demo data so you can log in.
+    const { seedBase } = await import('../seed/baseData.js');
+    await seedBase();
+    logger.warn('In-memory database seeded with demo data (log in as admin@demo.test / Admin@123)');
+  }
 
   const server = createApp().listen(env.PORT, () => {
     logger.info(`API listening on http://localhost:${env.PORT}/api/v1`);

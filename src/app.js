@@ -5,12 +5,13 @@ import cookieParser from 'cookie-parser';
 import { pinoHttp } from 'pino-http';
 import { env } from './config/env.js';
 import { logger } from './utils/logger.js';
-import routes from './routes/index.js';
+import { apiRoutes } from './routes/index.js';
 import { notFound } from './middleware/notFound.js';
 import { errorHandler } from './middleware/error.js';
 
 // The Express app without listen(), so tests can use it with supertest.
-export function createApp() {
+// options.loginRateLimit: login attempts per 15 minutes per IP (default 10).
+export function createApp(options = {}) {
   const app = express();
 
   app.set('trust proxy', 1); // behind Render's proxy: correct req.ip for audit and rate limits
@@ -39,7 +40,7 @@ export function createApp() {
     }),
   );
 
-  app.use('/api/v1', routes);
+  app.use('/api/v1', apiRoutes(options));
 
   app.use(notFound);
   app.use(errorHandler);
