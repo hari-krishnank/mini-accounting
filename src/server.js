@@ -8,7 +8,8 @@ async function main() {
   if (mode === 'memory') {
     // The in-memory database starts empty: load the demo data so you can log in.
     const { seedBase } = await import('../seed/baseData.js');
-    await seedBase();
+    const { seedSampleVouchers } = await import('../seed/sampleVouchers.js');
+    await seedSampleVouchers(await seedBase());
     logger.warn('In-memory database seeded with demo data (log in as admin@demo.test / Admin@123)');
   }
 

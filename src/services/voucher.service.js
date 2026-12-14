@@ -19,34 +19,14 @@ import { containsRegex } from '../utils/pagination.js';
 import { toCents, fromCents, lineCalc, sumLines, roundTotal, formatCents } from './money.js';
 import { buildRows, assertBalanced } from './posting.js';
 import { takeNumber, peekNumber } from './numbering.js';
+import * as audit from './audit.service.js';
+import { inTransaction } from '../utils/transaction.js';
+import { completenessIssues } from '../validators/voucher.validators.js';
 
 const oid = (v) => new mongoose.Types.ObjectId(String(v));
 const invalid = (fields, message = 'Some fields are invalid') =>
   new AppError('VALIDATION_ERROR', 422, message, fields);
 const notFound = () => new AppError('NOT_FOUND', 404, 'Voucher not found');
-
-// ── Transaction helper ─────────────────────────────────────────────────────────
-
-/**
- * Runs fn(session) in a transaction. withTransaction retries the whole callback on
- * transient errors (e.g. write conflicts on the counter when many saves run at once),
- * so fn must build everything it writes inside itself and have no outside side effects.
- */
-async function inTransaction(fn) {
-  const session = await mongoose.startSession();
-  try {
-    let result;
-    await session.withTransaction(
-      async () => {
-        result = await fn(session);
-      },
-      { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } },
-    );
-    return result;
-  } finally {
-    await session.endSession();
-  }
-}
 
 // ── Lookups ─────────────────────────────────────────────────────────────────────
 
@@ -77,9 +57,12 @@ function assertPostableDate(date, fy) {
   }
 }
 
-async function partyBalanceCents(companyId, partyId) {
+/** A party's balance across the company; an edit leaves out the voucher's own current rows. */
+async function partyBalanceCents(companyId, partyId, excludeVoucherId = null) {
+  const match = { companyId: oid(companyId), partyId: oid(partyId) };
+  if (excludeVoucherId) match.voucherId = { $ne: oid(excludeVoucherId) };
   const [r] = await LedgerEntry.aggregate([
-    { $match: { companyId: oid(companyId), partyId: oid(partyId) } },
+    { $match: match },
     { $group: { _id: null, bal: { $sum: { $subtract: ['$debitCents', '$creditCents'] } } } },
   ]);
   return r?.bal ?? 0;
@@ -177,7 +160,7 @@ async function buildJournalLines(ctx, lines, acc) {
  * amount itself. With forPosting, also checks dates and the credit limit and builds the
  * balanced ledger rows. Reads only; writes nothing.
  */
-async function prepare(ctx, body, { forPosting }) {
+async function prepare(ctx, body, { forPosting, excludeVoucherId = null }) {
   const typeInfo = VOUCHER_TYPES[body.type];
   const [fy, acc, company] = await Promise.all([
     activeYear(ctx.companyId),
@@ -202,6 +185,7 @@ async function prepare(ctx, body, { forPosting }) {
     cashBankAccountId: null,
     amountCents: 0,
     discountAllowedCents: 0,
+    allocations: [],
     totals: { amountCents: 0, discountCents: 0, netCents: 0, vatCents: 0, roundOffCents: 0, totalCents: 0 },
   };
 
@@ -224,6 +208,16 @@ async function prepare(ctx, body, { forPosting }) {
       discountCents: v.discountAllowedCents,
       totalCents: v.amountCents,
     };
+    v.allocations = (body.allocations ?? []).map((a) => ({
+      invoiceId: oid(a.invoiceId),
+      amountCents: toCents(a.amount),
+    }));
+    const allocated = v.allocations.reduce((t, a) => t + a.amountCents, 0);
+    if (allocated > v.amountCents + v.discountAllowedCents) {
+      throw new AppError('OVER_ALLOCATED', 422, 'The linked amount is more than this voucher', {
+        'allocations.0.amount': `At most ${formatCents(v.amountCents + v.discountAllowedCents)}`,
+      });
+    }
   } else {
     v.journalLines = await buildJournalLines(ctx, body.journalLines ?? [], acc);
     const debit = v.journalLines.reduce((t, l) => t + l.debitCents, 0);
@@ -237,7 +231,8 @@ async function prepare(ctx, body, { forPosting }) {
     assertBalanced(rows);
 
     if (v.type === 'SI' && party.creditLimitCents > 0) {
-      const after = (await partyBalanceCents(ctx.companyId, party._id)) + v.totals.totalCents;
+      const after =
+        (await partyBalanceCents(ctx.companyId, party._id, excludeVoucherId)) + v.totals.totalCents;
       if (after > party.creditLimitCents) {
         const message = `This invoice takes ${party.name} to ${formatCents(after)}, over the credit limit of ${formatCents(party.creditLimitCents)}`;
         if (company.settings.creditLimitMode === 'block') {
@@ -247,7 +242,7 @@ async function prepare(ctx, body, { forPosting }) {
       }
     }
   }
-  return { v, rows, fy, warnings };
+  return { v, rows, fy, party, warnings };
 }
 
 // ── DTOs ────────────────────────────────────────────────────────────────────────
@@ -382,15 +377,174 @@ function voucherDto(v, ledger, names) {
   };
 }
 
-// ── Public API ──────────────────────────────────────────────────────────────────
+// ── Lifecycle helpers ───────────────────────────────────────────────────────────
 
 const scope = (ctx) => ({ companyId: oid(ctx.companyId), branchId: oid(ctx.branchId) });
 
-export async function getVoucher(ctx, id) {
+function need(ctx, permission) {
+  if (!ctx.permissions.has(permission)) {
+    throw new AppError('FORBIDDEN', 403, `Missing permission ${permission}`);
+  }
+}
+
+const invalidState = (message) => new AppError('INVALID_STATE', 409, message);
+const versionConflict = () =>
+  new AppError('VERSION_CONFLICT', 409, 'Someone else changed this voucher. Reload it and try again');
+
+/** The voucher in the caller's company and branch; another branch's voucher is "not found". */
+async function loadOwn(ctx, id) {
   const v = await Voucher.findOne({ _id: id, ...scope(ctx) }).lean();
-  if (!v) throw notFound(); // another branch's voucher is "not found", never shown
-  const ledger = await LedgerEntry.find({ voucherId: v._id }).sort({ createdAt: 1, seq: 1 }).lean();
+  if (!v) throw notFound();
+  return v;
+}
+
+/** The DTO, read through the session so it sees the transaction's own writes (for audit). */
+async function loadDto(ctx, id, session = null) {
+  const v = await Voucher.findOne({ _id: id, ...scope(ctx) })
+    .session(session)
+    .lean();
+  if (!v) throw notFound();
+  const ledger = await LedgerEntry.find({ voucherId: v._id })
+    .sort({ seq: 1, _id: 1 })
+    .session(session)
+    .lean();
   return voucherDto(v, ledger, await namesFor([v], ledger));
+}
+
+function assertNotLocked(date, fy) {
+  if (fy?.lockDate && date <= fy.lockDate) {
+    throw new AppError('PERIOD_LOCKED', 422, `The period up to ${toDateString(fy.lockDate)} is locked`, {
+      date: `This voucher is dated on or before the lock date ${toDateString(fy.lockDate)}`,
+    });
+  }
+}
+
+function assertComplete(body) {
+  const issues = completenessIssues(body);
+  if (issues.length) throw invalid(Object.fromEntries(issues), 'The voucher is not complete enough to post');
+}
+
+/** The stored fields a save may replace. Number, type, branch and status never come from here. */
+const editable = (v) => ({
+  fyId: v.fyId,
+  date: v.date,
+  partyId: v.partyId,
+  narration: v.narration,
+  reference: v.reference,
+  lines: v.lines,
+  journalLines: v.journalLines,
+  cashBankAccountId: v.cashBankAccountId,
+  amountCents: v.amountCents,
+  discountAllowedCents: v.discountAllowedCents,
+  allocations: v.allocations,
+  totals: v.totals,
+});
+
+/** A stored voucher turned back into a request body, so posting a draft runs the same checks as create. */
+function bodyFromVoucher(v) {
+  const { mode } = VOUCHER_TYPES[v.type];
+  const body = {
+    type: v.type,
+    date: toDateString(v.date),
+    partyId: v.partyId ? String(v.partyId) : undefined,
+    narration: v.narration,
+    reference: v.reference,
+  };
+  if (mode === 'items') {
+    body.lines = v.lines.map((l) => ({
+      itemId: String(l.itemId),
+      description: l.description,
+      qty: l.qty,
+      rate: fromCents(l.rateCents),
+      discountPct: l.discountPct,
+    }));
+  } else if (mode === 'cash') {
+    body.cashBankAccountId = v.cashBankAccountId ? String(v.cashBankAccountId) : undefined;
+    body.amount = fromCents(v.amountCents);
+    if (v.type === 'RV') body.discountAllowed = fromCents(v.discountAllowedCents);
+    body.allocations = v.allocations.map((a) => ({
+      invoiceId: String(a.invoiceId),
+      amount: fromCents(a.amountCents),
+    }));
+  } else {
+    body.journalLines = v.journalLines.map((l) => ({
+      accountId: String(l.accountId),
+      partyId: l.partyId ? String(l.partyId) : null,
+      debit: fromCents(l.debitCents),
+      credit: fromCents(l.creditCents),
+      memo: l.memo,
+    }));
+  }
+  return body;
+}
+
+function insertLedger(v, rows, { voucherId, number }, session) {
+  return LedgerEntry.insertMany(
+    rows.map((r) => ({
+      ...r,
+      companyId: v.companyId,
+      branchId: v.branchId,
+      fyId: v.fyId,
+      voucherId,
+      voucherType: v.type,
+      voucherNo: number,
+      date: v.date,
+      narration: v.narration,
+    })),
+    { session },
+  );
+}
+
+/**
+ * Applies (sign +1) or takes back (sign -1) a receipt's / payment's link to an invoice (SPEC.md §11).
+ * The guarded update makes two receipts racing for one invoice unable to overpay it.
+ */
+async function applyAllocations(ctx, v, sign, session) {
+  if (!['RV', 'PV'].includes(v.type)) return;
+  const invoiceType = v.type === 'RV' ? 'SI' : 'PI';
+
+  for (const [i, a] of (v.allocations ?? []).entries()) {
+    if (sign < 0) {
+      await Voucher.updateOne({ _id: a.invoiceId }, { $inc: { paidCents: -a.amountCents } }, { session });
+      continue;
+    }
+    const invoice = await Voucher.findOne({ _id: a.invoiceId, ...scope(ctx) })
+      .session(session)
+      .lean();
+    const ok =
+      invoice &&
+      invoice.type === invoiceType &&
+      invoice.status === 'posted' &&
+      String(invoice.partyId) === String(v.partyId);
+    if (!ok) {
+      throw invalid({
+        [`allocations.${i}.invoiceId`]: `Choose a posted ${VOUCHER_TYPES[invoiceType].name.toLowerCase()} of the same party`,
+      });
+    }
+    const r = await Voucher.updateOne(
+      {
+        _id: a.invoiceId,
+        status: 'posted',
+        $expr: { $lte: [{ $add: ['$paidCents', a.amountCents] }, '$totals.totalCents'] },
+      },
+      { $inc: { paidCents: a.amountCents } },
+      { session },
+    );
+    if (r.modifiedCount !== 1) {
+      const left = formatCents(invoice.totals.totalCents - invoice.paidCents);
+      throw new AppError('OVER_ALLOCATED', 422, `${invoice.number} has only ${left} left to pay`, {
+        [`allocations.${i}.amount`]: `At most ${left}`,
+      });
+    }
+  }
+}
+
+const label = (v) => v.number ?? `Draft ${VOUCHER_TYPES[v.type].name}`;
+
+// ── Public API ──────────────────────────────────────────────────────────────────
+
+export function getVoucher(ctx, id) {
+  return loadDto(ctx, id);
 }
 
 export async function preview(ctx, body) {
@@ -406,45 +560,321 @@ export async function preview(ctx, body) {
   };
 }
 
+/** §10.1 POST /vouchers: a draft, or posted at once with post:true. */
 export async function create(ctx, body) {
-  if (body.post && !ctx.permissions.has('voucher.post')) {
-    throw new AppError('FORBIDDEN', 403, 'Missing permission voucher.post');
-  }
+  if (body.post) need(ctx, 'voucher.post');
   const { v, rows, fy, warnings } = await prepare(ctx, body, { forPosting: body.post });
-  const base = { ...v, createdBy: oid(ctx.userId), version: 1 };
 
-  let id;
-  if (!body.post) {
-    // A draft has no number and no ledger rows (SPEC.md §9.5).
-    id = (await Voucher.create({ ...base, status: 'draft', number: null }))._id;
-  } else {
-    id = await inTransaction(async (session) => {
+  const id = await inTransaction(async (session) => {
+    let doc = { ...v, createdBy: oid(ctx.userId), version: 1, status: 'draft', number: null };
+    if (body.post) {
       const number = await takeNumber(
         { companyId: v.companyId, branchId: v.branchId, branchCode: ctx.branch.code, type: v.type, fy },
         session,
       );
-      const [saved] = await Voucher.create(
-        [{ ...base, status: 'posted', number, postedBy: oid(ctx.userId), postedAt: new Date() }],
-        { session },
+      doc = { ...doc, status: 'posted', number, postedBy: oid(ctx.userId), postedAt: new Date() };
+    }
+    const [saved] = await Voucher.create([doc], { session });
+    if (body.post) {
+      await insertLedger(v, rows, { voucherId: saved._id, number: saved.number }, session);
+      await applyAllocations(ctx, v, +1, session);
+    }
+
+    const entry = { ctx, entity: 'voucher', entityId: saved._id, entityLabel: label(saved) };
+    await audit.log(
+      { ...entry, action: 'voucher.create', after: await loadDto(ctx, saved._id, session) },
+      session,
+    );
+    if (body.post) {
+      await audit.log(
+        {
+          ...entry,
+          action: 'voucher.post',
+          before: { status: 'draft', number: null },
+          after: { status: 'posted', number: saved.number },
+        },
+        session,
       );
-      await LedgerEntry.insertMany(
-        rows.map((r) => ({
-          ...r,
-          companyId: v.companyId,
-          branchId: v.branchId,
-          fyId: v.fyId,
-          voucherId: saved._id,
-          voucherType: v.type,
-          voucherNo: number,
-          date: v.date,
-          narration: v.narration,
-        })),
-        { session },
+    }
+    return saved._id;
+  });
+  return { ...(await loadDto(ctx, id)), warnings };
+}
+
+/** §10.2 and §10.4 PUT /vouchers/:id: edit a draft, or a posted voucher with If-Match. */
+export async function update(ctx, id, body, ifMatch) {
+  const old = await loadOwn(ctx, id);
+  if (old.status === 'cancelled') throw invalidState('A cancelled voucher cannot be edited');
+  if (body.type !== old.type) throw invalid({ type: 'The type of a voucher cannot change' });
+
+  if (old.status === 'draft') {
+    need(ctx, 'voucher.create');
+    if (String(old.createdBy) !== String(ctx.userId) && !ctx.permissions.has('voucher.edit')) {
+      throw new AppError('FORBIDDEN', 403, 'You can only edit your own drafts');
+    }
+    if (ifMatch !== undefined && ifMatch !== old.version) throw versionConflict();
+    const { v } = await prepare(ctx, body, { forPosting: false });
+
+    await inTransaction(async (session) => {
+      const before = await loadDto(ctx, id, session);
+      const saved = await Voucher.findOneAndUpdate(
+        { _id: id, ...scope(ctx), status: 'draft', version: old.version },
+        { $set: { ...editable(v), updatedBy: oid(ctx.userId) }, $inc: { version: 1 } },
+        { new: true, session },
       );
-      return saved._id;
+      if (!saved) throw versionConflict();
+      const after = await loadDto(ctx, id, session);
+      await audit.log(
+        {
+          ctx,
+          action: 'voucher.update',
+          entity: 'voucher',
+          entityId: id,
+          entityLabel: label(old),
+          before,
+          after,
+        },
+        session,
+      );
+    });
+    return { ...(await loadDto(ctx, id)), warnings: [] };
+  }
+
+  // Posted (L2).
+  need(ctx, 'voucher.edit');
+  if (ifMatch === undefined) {
+    throw new AppError('VERSION_REQUIRED', 428, 'Send the version you are editing in the If-Match header');
+  }
+  if (ifMatch !== old.version) throw versionConflict();
+
+  const fy = await FinancialYear.findById(old.fyId).lean();
+  assertNotLocked(old.date, fy); // the old date: you cannot move a voucher out of a locked period
+  const newDate = fromDateString(body.date);
+  if (newDate < fy.startDate || newDate > fy.endDate) {
+    throw new AppError('FY_CHANGE_NOT_ALLOWED', 422, `A posted voucher stays in financial year ${fy.label}`, {
+      date: `Must be between ${toDateString(fy.startDate)} and ${toDateString(fy.endDate)}`,
     });
   }
-  return { ...(await getVoucher(ctx, id)), warnings };
+  assertComplete(body);
+  const { v, rows, warnings } = await prepare(ctx, body, { forPosting: true, excludeVoucherId: old._id });
+  if (String(v.fyId) !== String(old.fyId)) {
+    throw new AppError(
+      'FY_CHANGE_NOT_ALLOWED',
+      422,
+      'This voucher belongs to a financial year that is no longer active',
+    );
+  }
+  if (old.paidCents > 0) {
+    if (v.totals.totalCents < old.paidCents) {
+      throw new AppError(
+        'BELOW_ALLOCATED',
+        422,
+        `${formatCents(old.paidCents)} is already paid against this invoice; the total cannot go below it`,
+        { lines: `The total must be at least ${formatCents(old.paidCents)}` },
+      );
+    }
+    if (String(v.partyId) !== String(old.partyId)) {
+      throw invalid({ partyId: 'Receipts are linked to this invoice; the party cannot change' });
+    }
+  }
+
+  await inTransaction(async (session) => {
+    const before = await loadDto(ctx, id, session);
+    const filter = { _id: id, ...scope(ctx), status: 'posted', version: ifMatch };
+    if (['SI', 'PI'].includes(old.type)) filter.paidCents = { $lte: v.totals.totalCents };
+    const saved = await Voucher.findOneAndUpdate(
+      filter,
+      { $set: { ...editable(v), updatedBy: oid(ctx.userId) }, $inc: { version: 1 } },
+      { new: true, session },
+    );
+    if (!saved) throw versionConflict();
+
+    // Replace the rows: delete and insert in the same transaction, so the ledger is never doubled.
+    await LedgerEntry.deleteMany({ voucherId: old._id }, { session });
+    await insertLedger(v, rows, { voucherId: old._id, number: old.number }, session);
+    await applyAllocations(ctx, old, -1, session);
+    await applyAllocations(ctx, v, +1, session);
+
+    const after = await loadDto(ctx, id, session);
+    await audit.log(
+      {
+        ctx,
+        action: 'voucher.update',
+        entity: 'voucher',
+        entityId: id,
+        entityLabel: old.number,
+        before,
+        after,
+      },
+      session,
+    );
+  });
+  return { ...(await loadDto(ctx, id)), warnings };
+}
+
+/** §10.3 POST /vouchers/:id/post */
+export async function postDraft(ctx, id, ifMatch) {
+  need(ctx, 'voucher.post');
+  const old = await loadOwn(ctx, id);
+  if (old.status !== 'draft') throw invalidState('Only a draft can be posted');
+  if (ifMatch !== undefined && ifMatch !== old.version) throw versionConflict();
+
+  const body = bodyFromVoucher(old);
+  assertComplete(body);
+  const { v, rows, fy, warnings } = await prepare(ctx, body, { forPosting: true });
+
+  await inTransaction(async (session) => {
+    const before = await loadDto(ctx, id, session);
+    const number = await takeNumber(
+      { companyId: v.companyId, branchId: v.branchId, branchCode: ctx.branch.code, type: v.type, fy },
+      session,
+    );
+    const saved = await Voucher.findOneAndUpdate(
+      { _id: id, ...scope(ctx), status: 'draft', version: old.version },
+      {
+        $set: { ...editable(v), status: 'posted', number, postedBy: oid(ctx.userId), postedAt: new Date() },
+        $inc: { version: 1 },
+      },
+      { new: true, session },
+    );
+    if (!saved) throw versionConflict(); // the transaction aborts, so the number is not used up
+    await insertLedger(v, rows, { voucherId: saved._id, number }, session);
+    await applyAllocations(ctx, v, +1, session);
+
+    const after = await loadDto(ctx, id, session);
+    await audit.log(
+      { ctx, action: 'voucher.post', entity: 'voucher', entityId: id, entityLabel: number, before, after },
+      session,
+    );
+  });
+  return { ...(await loadDto(ctx, id)), warnings };
+}
+
+/** §10.5 POST /vouchers/:id/cancel: reversal rows, never deletes. */
+export async function cancel(ctx, id, { reason }, ifMatch) {
+  need(ctx, 'voucher.cancel');
+  const old = await loadOwn(ctx, id);
+  if (old.status !== 'posted') throw invalidState('Only a posted voucher can be cancelled');
+  if (ifMatch !== undefined && ifMatch !== old.version) throw versionConflict();
+  assertNotLocked(old.date, await FinancialYear.findById(old.fyId).lean());
+
+  await inTransaction(async (session) => {
+    if (['SI', 'PI'].includes(old.type)) {
+      // Checked inside the transaction, so a receipt linked at the same moment is seen or conflicts.
+      const linked = await Voucher.find({
+        companyId: old.companyId,
+        'allocations.invoiceId': old._id,
+        status: 'posted',
+      })
+        .select('number')
+        .session(session)
+        .lean();
+      if (linked.length) {
+        const numbers = linked.map((r) => r.number).join(', ');
+        throw new AppError(
+          'HAS_LINKED_RECEIPT',
+          409,
+          `Linked to ${numbers}. Remove the link (edit or cancel ${linked.length > 1 ? 'them' : 'it'}) first`,
+        );
+      }
+    }
+
+    const before = await loadDto(ctx, id, session);
+    const saved = await Voucher.findOneAndUpdate(
+      { _id: id, ...scope(ctx), status: 'posted', version: old.version },
+      {
+        $set: {
+          status: 'cancelled',
+          cancelledBy: oid(ctx.userId),
+          cancelledAt: new Date(),
+          cancelReason: reason,
+          updatedBy: oid(ctx.userId),
+        },
+        $inc: { version: 1 },
+      },
+      { new: true, session },
+    );
+    if (!saved) throw versionConflict();
+
+    // One reversal per original row, same date, so the voucher nets to zero in every period.
+    const original = await LedgerEntry.find({ voucherId: old._id, isReversal: false })
+      .sort({ seq: 1 })
+      .session(session)
+      .lean();
+    await LedgerEntry.insertMany(
+      original.map((r, i) => ({
+        companyId: r.companyId,
+        branchId: r.branchId,
+        fyId: r.fyId,
+        voucherId: r.voucherId,
+        voucherType: r.voucherType,
+        voucherNo: r.voucherNo,
+        date: r.date,
+        accountId: r.accountId,
+        partyId: r.partyId,
+        debitCents: r.creditCents,
+        creditCents: r.debitCents,
+        narration: `Cancelled: ${reason}`,
+        isReversal: true,
+        reversalOf: r._id,
+        seq: original.length + i + 1,
+      })),
+      { session },
+    );
+    await applyAllocations(ctx, old, -1, session);
+
+    const after = await loadDto(ctx, id, session);
+    await audit.log(
+      {
+        ctx,
+        action: 'voucher.cancel',
+        entity: 'voucher',
+        entityId: id,
+        entityLabel: old.number,
+        before,
+        after,
+        reason,
+      },
+      session,
+    );
+  });
+  return loadDto(ctx, id);
+}
+
+/** §10.6 DELETE /vouchers/:id: drafts only. */
+export async function remove(ctx, id) {
+  need(ctx, 'voucher.delete');
+  const old = await loadOwn(ctx, id);
+  if (old.status !== 'draft')
+    throw invalidState('Only a draft can be deleted; cancel a posted voucher instead');
+  if (String(old.createdBy) !== String(ctx.userId) && !ctx.permissions.has('voucher.edit')) {
+    throw new AppError('FORBIDDEN', 403, 'You can only delete your own drafts');
+  }
+
+  await inTransaction(async (session) => {
+    const before = await loadDto(ctx, id, session);
+    const r = await Voucher.deleteOne({ _id: id, ...scope(ctx), status: 'draft' }, { session });
+    if (r.deletedCount !== 1) throw versionConflict();
+    await audit.log(
+      {
+        ctx,
+        action: 'voucher.delete',
+        entity: 'voucher',
+        entityId: id,
+        entityLabel: label(old),
+        before,
+        after: null,
+      },
+      session,
+    );
+  });
+  return { id: String(id), deleted: true };
+}
+
+/** GET /vouchers/:id/history */
+export async function history(ctx, id) {
+  await loadOwn(ctx, id); // 404 for another branch
+  return audit.historyFor(ctx, 'voucher', id);
 }
 
 export async function nextNumber(ctx, type) {

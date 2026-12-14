@@ -18,6 +18,17 @@ export function voucherRoutes() {
   // Posting at create time also needs voucher.post; the service checks it when body.post is true.
   r.post('/', permit('voucher.create'), validate({ body: v.voucherBody }), h(c.create));
   r.get('/:id', permit('voucher.view'), validate({ params: idParams }), h(c.get));
+  r.get('/:id/history', permit('audit.view'), validate({ params: idParams }), h(c.history));
+  // Edit: a draft needs voucher.create (own) or voucher.edit; a posted voucher voucher.edit. The service decides.
+  r.put('/:id', validate({ params: idParams, body: v.updateBody }), h(c.update));
+  r.post('/:id/post', permit('voucher.post'), validate({ params: idParams }), h(c.post));
+  r.post(
+    '/:id/cancel',
+    permit('voucher.cancel'),
+    validate({ params: idParams, body: v.cancelBody }),
+    h(c.cancel),
+  );
+  r.delete('/:id', permit('voucher.delete'), validate({ params: idParams }), h(c.remove));
 
   return r;
 }

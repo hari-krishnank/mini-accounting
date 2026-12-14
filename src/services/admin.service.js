@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { User, Role, Branch } from '../models/index.js';
 import { PERMISSION_GROUPS } from '../constants/permissions.js';
 import { AppError } from '../utils/AppError.js';
+import { audited } from './audit.service.js';
 
 const notFound = (what) => new AppError('NOT_FOUND', 404, `${what} not found`);
 
@@ -62,12 +63,11 @@ export async function listUsers(ctx) {
 export async function createUser(ctx, { password, ...body }) {
   const maps = await lookups(ctx.companyId);
   assertBranchRoles(body.branchRoles, maps);
-  const user = await User.create({
-    ...body,
-    companyId: ctx.companyId,
-    passwordHash: await bcrypt.hash(password, 10),
+  const passwordHash = await bcrypt.hash(password, 10);
+  return audited(ctx, { action: 'user.create', entity: 'user' }, async (session) => {
+    const [user] = await User.create([{ ...body, companyId: ctx.companyId, passwordHash }], { session });
+    return { id: user._id, label: user.email, after: userDto(user, maps) };
   });
-  return userDto(user, maps);
 }
 
 export async function updateUser(ctx, id, { password, ...body }) {
@@ -77,12 +77,18 @@ export async function updateUser(ctx, id, { password, ...body }) {
   const maps = await lookups(ctx.companyId);
   if (body.branchRoles) assertBranchRoles(body.branchRoles, maps);
 
-  const user = await User.findOne({ _id: id, companyId: ctx.companyId });
-  if (!user) throw notFound('User');
-  user.set(body);
-  if (password) user.passwordHash = await bcrypt.hash(password, 10);
-  await user.save();
-  return userDto(user, maps);
+  const passwordHash = password ? await bcrypt.hash(password, 10) : null;
+  return audited(ctx, { action: 'user.update', entity: 'user' }, async (session) => {
+    const user = await User.findOne({ _id: id, companyId: ctx.companyId }).session(session);
+    if (!user) throw notFound('User');
+    const before = userDto(user, maps);
+    user.set(body);
+    if (passwordHash) user.passwordHash = passwordHash;
+    await user.save({ session });
+    // The log records that the password changed, never the hash.
+    const after = { ...userDto(user, maps), ...(passwordHash && { passwordChanged: true }) };
+    return { id: user._id, label: user.email, before, after, result: userDto(user, maps) };
+  });
 }
 
 // ── Roles and permissions ──────────────────────────────────────────────────────
@@ -107,9 +113,16 @@ export function listPermissions() {
   }));
 }
 
-export async function setRolePermissions(ctx, id, { permissions }) {
-  const role = await Role.findOne({ _id: id, companyId: ctx.companyId });
+export function setRolePermissions(ctx, id, body) {
+  return audited(ctx, { action: 'role.update', entity: 'role' }, (session) =>
+    saveRole(ctx, id, body, session),
+  );
+}
+
+async function saveRole(ctx, id, { permissions }, session) {
+  const role = await Role.findOne({ _id: id, companyId: ctx.companyId }).session(session);
   if (!role) throw notFound('Role');
+  const before = roleDto(role);
 
   // Nobody may remove role management from the Admin role, or from the role they are using now:
   // otherwise no one could undo the change.
@@ -119,6 +132,6 @@ export async function setRolePermissions(ctx, id, { permissions }) {
   }
 
   role.permissions = permissions;
-  await role.save();
-  return roleDto(role);
+  await role.save({ session });
+  return { id: role._id, label: role.name, before, after: roleDto(role) };
 }

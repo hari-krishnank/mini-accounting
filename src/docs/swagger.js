@@ -107,6 +107,33 @@ export const openApiDoc = {
     },
     '/vouchers/{id}': {
       get: op('Vouchers', 'One voucher with its ledger rows', 'voucher.view', { parameters: [id] }),
+      put: op(
+        'Vouchers',
+        'Edit. Draft: own draft or voucher.edit. Posted: voucher.edit and If-Match: <version> (428 without, 409 if stale); ledger rows are replaced in one transaction',
+        'voucher.edit',
+        { parameters: [id], body: true },
+      ),
+      delete: op('Vouchers', 'Delete a draft (posted → 409; a clerk only their own)', 'voucher.delete', {
+        parameters: [id],
+      }),
+    },
+    '/vouchers/{id}/post': {
+      post: op('Vouchers', 'Post a draft: takes the number, writes the ledger', 'voucher.post', {
+        parameters: [id],
+      }),
+    },
+    '/vouchers/{id}/cancel': {
+      post: op(
+        'Vouchers',
+        'Cancel with { reason } (5–500 chars): adds reversal rows, keeps the number; 409 HAS_LINKED_RECEIPT for a linked invoice',
+        'voucher.cancel',
+        { parameters: [id], body: true },
+      ),
+    },
+    '/vouchers/{id}/history': {
+      get: op('Vouchers', 'Audit history, newest first, with field diffs', 'audit.view', {
+        parameters: [id],
+      }),
     },
   },
 };

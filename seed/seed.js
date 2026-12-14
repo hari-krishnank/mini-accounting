@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { env } from '../src/config/env.js';
 import { connectDb, disconnectDb } from '../src/config/db.js';
 import { seedBase, DEMO_USERS } from './baseData.js';
+import { seedSampleVouchers } from './sampleVouchers.js';
 
 async function main() {
   if (!env.MONGO_URI) {
@@ -24,7 +25,9 @@ async function main() {
   // Recreate every index before inserting (unique indexes guard the data).
   await Promise.all(Object.values(mongoose.models).map((m) => m.syncIndexes()));
 
-  const { branches } = await seedBase();
+  const seed = await seedBase();
+  await seedSampleVouchers(seed);
+  const { branches } = seed;
 
   console.log(`Done. Branches: ${Object.keys(branches).join(', ')}`);
   console.log('Logins:');

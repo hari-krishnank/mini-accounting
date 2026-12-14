@@ -4,6 +4,7 @@ import { AppError } from '../utils/AppError.js';
 import { paginate, containsRegex } from '../utils/pagination.js';
 import { toDateString, fromDateString } from '../utils/dates.js';
 import { toCents, fromCents } from './money.js';
+import { audited } from './audit.service.js';
 
 const notFound = (what) => new AppError('NOT_FOUND', 404, `${what} not found`);
 const invalid = (fields, message = 'Some fields are invalid') =>
@@ -67,14 +68,24 @@ export function listAccounts(ctx, { page, limit, q, group, includeInactive }) {
   return paginate(Account, filter, { page, limit, sort: { code: 1 }, map: accountDto });
 }
 
-export async function createAccount(ctx, body) {
-  const account = await Account.create({ ...body, companyId: ctx.companyId });
-  return accountDto(account);
+const create = { action: 'master.create' };
+const update = { action: 'master.update' };
+
+export function createAccount(ctx, body) {
+  return audited(ctx, { ...create, entity: 'account' }, async (session) => {
+    const [account] = await Account.create([{ ...body, companyId: ctx.companyId }], { session });
+    return { id: account._id, label: `${account.code} ${account.name}`, after: accountDto(account) };
+  });
 }
 
-export async function updateAccount(ctx, id, body) {
-  const account = await Account.findOne({ _id: id, companyId: ctx.companyId });
+export function updateAccount(ctx, id, body) {
+  return audited(ctx, { ...update, entity: 'account' }, (session) => saveAccount(ctx, id, body, session));
+}
+
+async function saveAccount(ctx, id, body, session) {
+  const account = await Account.findOne({ _id: id, companyId: ctx.companyId }).session(session);
   if (!account) throw notFound('Account');
+  const before = accountDto(account);
 
   if (account.isSystem) {
     // Posting rules find these accounts by systemKey; their meaning must not change.
@@ -88,8 +99,8 @@ export async function updateAccount(ctx, id, body) {
   }
 
   account.set(body);
-  await account.save();
-  return accountDto(account);
+  await account.save({ session });
+  return { id: account._id, label: `${account.code} ${account.name}`, before, after: accountDto(account) };
 }
 
 // ── Parties ─────────────────────────────────────────────────────────────────────
@@ -106,19 +117,25 @@ const partyFields = ({ creditLimit, ...rest }) => ({
   ...(creditLimit !== undefined && { creditLimitCents: toCents(creditLimit) }),
 });
 
-export async function createParty(ctx, body) {
-  const party = await Party.create({ ...partyFields(body), companyId: ctx.companyId });
-  return partyDto(party);
+export function createParty(ctx, body) {
+  return audited(ctx, { ...create, entity: 'party' }, async (session) => {
+    const [party] = await Party.create([{ ...partyFields(body), companyId: ctx.companyId }], { session });
+    return { id: party._id, label: party.name, after: partyDto(party) };
+  });
 }
 
-export async function updateParty(ctx, id, body) {
-  const party = await Party.findOneAndUpdate(
-    { _id: id, companyId: ctx.companyId },
-    { $set: partyFields(body) },
-    { new: true, runValidators: true },
-  ).lean();
-  if (!party) throw notFound('Party');
-  return partyDto(party);
+export function updateParty(ctx, id, body) {
+  return audited(ctx, { ...update, entity: 'party' }, async (session) => {
+    const filter = { _id: id, companyId: ctx.companyId };
+    const old = await Party.findOne(filter).session(session).lean();
+    if (!old) throw notFound('Party');
+    const party = await Party.findOneAndUpdate(
+      filter,
+      { $set: partyFields(body) },
+      { new: true, runValidators: true, session },
+    ).lean();
+    return { id: party._id, label: party.name, before: partyDto(old), after: partyDto(party) };
+  });
 }
 
 // ── Taxes ───────────────────────────────────────────────────────────────────────
@@ -129,21 +146,25 @@ export function listTaxes(ctx, { page, limit, q, includeInactive }) {
   return paginate(Tax, filter, { page, limit, sort: { name: 1 }, map: taxDto });
 }
 
-export async function createTax(ctx, body) {
-  return taxDto(await Tax.create({ ...body, companyId: ctx.companyId }));
+export function createTax(ctx, body) {
+  return audited(ctx, { ...create, entity: 'tax' }, async (session) => {
+    const [tax] = await Tax.create([{ ...body, companyId: ctx.companyId }], { session });
+    return { id: tax._id, label: tax.name, after: taxDto(tax) };
+  });
 }
 
-export async function updateTax(ctx, id, body) {
-  const tax = await Tax.findOneAndUpdate(
-    { _id: id, companyId: ctx.companyId },
-    { $set: body },
-    {
-      new: true,
-      runValidators: true,
-    },
-  ).lean();
-  if (!tax) throw notFound('Tax');
-  return taxDto(tax);
+export function updateTax(ctx, id, body) {
+  return audited(ctx, { ...update, entity: 'tax' }, async (session) => {
+    const filter = { _id: id, companyId: ctx.companyId };
+    const old = await Tax.findOne(filter).session(session).lean();
+    if (!old) throw notFound('Tax');
+    const tax = await Tax.findOneAndUpdate(
+      filter,
+      { $set: body },
+      { new: true, runValidators: true, session },
+    ).lean();
+    return { id: tax._id, label: tax.name, before: taxDto(old), after: taxDto(tax) };
+  });
 }
 
 // ── Items ───────────────────────────────────────────────────────────────────────
@@ -179,19 +200,27 @@ export async function listItems(ctx, { page, limit, q, includeInactive }) {
 
 export async function createItem(ctx, body) {
   await assertTax(ctx.companyId, body.taxId);
-  const item = await Item.create({ ...itemFields(body), companyId: ctx.companyId });
-  return itemDto(item, await taxesById(ctx.companyId, [item.taxId]));
+  const taxes = await taxesById(ctx.companyId, [body.taxId]);
+  return audited(ctx, { ...create, entity: 'item' }, async (session) => {
+    const [item] = await Item.create([{ ...itemFields(body), companyId: ctx.companyId }], { session });
+    return { id: item._id, label: item.name, after: itemDto(item, taxes) };
+  });
 }
 
 export async function updateItem(ctx, id, body) {
   if (body.taxId) await assertTax(ctx.companyId, body.taxId);
-  const item = await Item.findOneAndUpdate(
-    { _id: id, companyId: ctx.companyId },
-    { $set: itemFields(body) },
-    { new: true, runValidators: true },
-  ).lean();
-  if (!item) throw notFound('Item');
-  return itemDto(item, await taxesById(ctx.companyId, [item.taxId]));
+  return audited(ctx, { ...update, entity: 'item' }, async (session) => {
+    const filter = { _id: id, companyId: ctx.companyId };
+    const old = await Item.findOne(filter).session(session).lean();
+    if (!old) throw notFound('Item');
+    const item = await Item.findOneAndUpdate(
+      filter,
+      { $set: itemFields(body) },
+      { new: true, runValidators: true, session },
+    ).lean();
+    const taxes = await taxesById(ctx.companyId, [old.taxId, item.taxId]);
+    return { id: item._id, label: item.name, before: itemDto(old, taxes), after: itemDto(item, taxes) };
+  });
 }
 
 // ── Branches, financial years, settings ────────────────────────────────────────
@@ -209,9 +238,16 @@ export async function listFinancialYears(ctx) {
   return years.map(fyDto);
 }
 
-export async function setLockDate(ctx, id, { lockDate }) {
-  const fy = await FinancialYear.findOne({ _id: id, companyId: ctx.companyId });
+export function setLockDate(ctx, id, body) {
+  return audited(ctx, { action: 'period.update', entity: 'financialYear' }, (session) =>
+    saveLockDate(ctx, id, body, session),
+  );
+}
+
+async function saveLockDate(ctx, id, { lockDate }, session) {
+  const fy = await FinancialYear.findOne({ _id: id, companyId: ctx.companyId }).session(session);
   if (!fy) throw notFound('Financial year');
+  const before = fyDto(fy);
   const date = lockDate === null ? null : fromDateString(lockDate);
   if (date && (date < fy.startDate || date > fy.endDate)) {
     throw invalid({
@@ -219,8 +255,8 @@ export async function setLockDate(ctx, id, { lockDate }) {
     });
   }
   fy.lockDate = date;
-  await fy.save();
-  return fyDto(fy);
+  await fy.save({ session });
+  return { id: fy._id, label: fy.label, before, after: fyDto(fy) };
 }
 
 const settingsDto = (s) => ({ totalRounding: s.totalRounding, creditLimitMode: s.creditLimitMode });
@@ -230,14 +266,22 @@ export async function getSettings(ctx) {
   return settingsDto(company.settings);
 }
 
-export async function updateSettings(ctx, body) {
-  const set = Object.fromEntries(Object.entries(body).map(([k, v]) => [`settings.${k}`, v]));
-  const company = await Company.findByIdAndUpdate(
-    ctx.companyId,
-    { $set: set },
-    { new: true, runValidators: true },
-  )
-    .select('settings')
-    .lean();
-  return settingsDto(company.settings);
+export function updateSettings(ctx, body) {
+  return audited(ctx, { action: 'settings.update', entity: 'settings' }, async (session) => {
+    const set = Object.fromEntries(Object.entries(body).map(([k, v]) => [`settings.${k}`, v]));
+    const old = await Company.findById(ctx.companyId).select('settings').session(session).lean();
+    const company = await Company.findByIdAndUpdate(
+      ctx.companyId,
+      { $set: set },
+      { new: true, runValidators: true, session },
+    )
+      .select('settings')
+      .lean();
+    return {
+      id: ctx.companyId,
+      label: 'Company settings',
+      before: settingsDto(old.settings),
+      after: settingsDto(company.settings),
+    };
+  });
 }

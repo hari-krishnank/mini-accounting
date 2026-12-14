@@ -11,3 +11,4 @@ export { Item } from './Item.js';
 export { Counter } from './Counter.js';
 export { Voucher } from './Voucher.js';
 export { LedgerEntry } from './LedgerEntry.js';
+export { AuditLog } from './AuditLog.js';
