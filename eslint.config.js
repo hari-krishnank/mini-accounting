@@ -1,0 +1,33 @@
+import js from '@eslint/js';
+import globals from 'globals';
+
+export default [
+  { ignores: ['node_modules/', 'coverage/'] },
+  js.configs.recommended,
+  {
+    files: ['**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: 'module',
+      globals: { ...globals.node },
+    },
+    rules: {
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+      // Money must go through services/money.js (AGENTS.md). Flag the usual float shortcuts.
+      'no-restricted-properties': [
+        'error',
+        { object: 'Number', property: 'parseFloat', message: 'Use services/money.js for amounts.' },
+        { property: 'toFixed', message: 'Use services/money.js (decimal.js) for amounts.' },
+      ],
+      'no-restricted-globals': [
+        'error',
+        { name: 'parseFloat', message: 'Use services/money.js for amounts.' },
+      ],
+    },
+  },
+  {
+    // The one place allowed to format money: Decimal#toFixed is exact (not a float).
+    files: ['src/services/money.js'],
+    rules: { 'no-restricted-properties': 'off' },
+  },
+];
