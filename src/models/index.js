@@ -4,3 +4,8 @@ export { FinancialYear } from './FinancialYear.js';
 export { Role } from './Role.js';
 export { User } from './User.js';
 export { RefreshToken } from './RefreshToken.js';
+export { Account } from './Account.js';
+export { Party } from './Party.js';
+export { Tax } from './Tax.js';
+export { Item } from './Item.js';
+export { Counter } from './Counter.js';

@@ -3,6 +3,7 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { useTestDb } from './helpers/setup.js';
 import { createApp } from '../src/app.js';
+import { httpLogSerializers } from '../src/utils/logger.js';
 
 useTestDb();
 const app = createApp();
@@ -41,5 +42,15 @@ describe('P0 smoke', () => {
 
     const ids = (await col.find().toArray()).map((d) => d._id).sort();
     expect(ids).toEqual(['committed', 'seed']);
+  });
+
+  it('request logs never include headers (tokens and cookies)', () => {
+    const logged = httpLogSerializers.req({
+      method: 'GET',
+      url: '/api/v1/me',
+      headers: { authorization: 'Bearer secret-token', cookie: 'rt=secret-refresh' },
+    });
+    expect(logged).toEqual({ method: 'GET', url: '/api/v1/me' });
+    expect(JSON.stringify(logged)).not.toMatch(/secret/);
   });
 });

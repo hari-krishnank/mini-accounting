@@ -1,6 +1,20 @@
 import bcrypt from 'bcryptjs';
-import { Company, Branch, FinancialYear, Role, User } from '../src/models/index.js';
+import {
+  Company,
+  Branch,
+  FinancialYear,
+  Role,
+  User,
+  Account,
+  Tax,
+  Item,
+  Party,
+  Counter,
+} from '../src/models/index.js';
 import { DEFAULT_ROLES } from '../src/constants/permissions.js';
+import { SYSTEM_ACCOUNTS, EXTRA_ACCOUNTS } from '../src/constants/systemAccounts.js';
+import { VOUCHER_TYPE_CODES } from '../src/constants/voucherTypes.js';
+import { toCents } from '../src/services/money.js';
 
 // Demo logins (SPEC.md §6). Also listed in the README.
 export const DEMO_USERS = [
@@ -34,9 +48,9 @@ async function hashPassword(password) {
 }
 
 /**
- * Creates the base data into an EMPTY database: company, branches, financial year,
- * roles and demo users. Later phases add accounts, parties, items, taxes, counters and
- * sample vouchers here. Returns the created ids for tests.
+ * Creates the base data in an EMPTY database: company, branches, financial year, roles,
+ * demo users, chart of accounts, taxes, items, parties and voucher counters.
+ * P4 adds sample vouchers. Returns the created documents for tests.
  */
 export async function seedBase() {
   const company = await Company.create({ name: 'Demo Trading LLC', code: 'DEMO', baseCurrency: 'AED' });
@@ -80,5 +94,47 @@ export async function seedBase() {
   );
   const userByEmail = Object.fromEntries(users.map((u) => [u.email, u]));
 
-  return { company, branches: branchByCode, fy, roles: roleByName, users: userByEmail };
+  // Chart of accounts: 13 system accounts + a few ordinary ones.
+  const accounts = await Account.insertMany([
+    ...SYSTEM_ACCOUNTS.map((a) => ({ ...a, companyId, isSystem: true })),
+    ...EXTRA_ACCOUNTS.map((a) => ({ ...a, companyId })),
+  ]);
+  const accountByKey = Object.fromEntries(accounts.filter((a) => a.systemKey).map((a) => [a.systemKey, a]));
+
+  const [vat5, zero] = await Tax.insertMany([
+    { companyId, name: 'VAT 5%', ratePct: '5' },
+    { companyId, name: 'Zero rated', ratePct: '0' },
+  ]);
+
+  const items = await Item.insertMany([
+    { companyId, name: 'Item A', sku: 'A-001', priceCents: toCents('125.50'), taxId: vat5._id },
+    { companyId, name: 'Item B', sku: 'B-001', priceCents: toCents('99.99'), taxId: vat5._id },
+    { companyId, name: 'Item C', sku: 'C-001', priceCents: toCents('50.00'), taxId: zero._id },
+  ]);
+
+  const parties = await Party.insertMany([
+    { companyId, type: 'customer', name: 'Al Noor Trading', creditLimitCents: toCents('50000.00') },
+    { companyId, type: 'customer', name: 'Gulf Star LLC', creditLimitCents: 0 }, // USD when L3 FX is built
+    { companyId, type: 'supplier', name: 'Emirates Supplies' },
+    { companyId, type: 'supplier', name: 'Desert Metals' },
+  ]);
+
+  // One voucher-number counter per branch × type for the active year, starting at 0.
+  await Counter.insertMany(
+    branches.flatMap((b) =>
+      VOUCHER_TYPE_CODES.map((type) => ({ companyId, branchId: b._id, type, fyId: fy._id, seq: 0 })),
+    ),
+  );
+
+  return {
+    company,
+    branches: branchByCode,
+    fy,
+    roles: roleByName,
+    users: userByEmail,
+    accounts: accountByKey,
+    taxes: { vat5, zero },
+    items: Object.fromEntries(items.map((i) => [i.name, i])),
+    parties: Object.fromEntries(parties.map((p) => [p.name, p])),
+  };
 }

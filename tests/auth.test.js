@@ -5,7 +5,7 @@ import { useTestDb } from './helpers/setup.js';
 import { login, refreshCookie, as } from './helpers/auth.js';
 import { createApp } from '../src/app.js';
 import { seedBase } from '../seed/baseData.js';
-import { RefreshToken } from '../src/models/index.js';
+import { RefreshToken, Party } from '../src/models/index.js';
 import { env } from '../src/config/env.js';
 
 useTestDb();
@@ -181,72 +181,76 @@ describe('POST /auth/logout', () => {
   });
 });
 
-describe('auth → tenant → permit chain (temporary /_ping route)', () => {
+describe('auth → tenant → permit chain (on real master routes)', () => {
   it('needs a token', async () => {
-    const res = await as(app, null, DXB()).get('/api/v1/_ping');
+    const res = await as(app, null, DXB()).get('/api/v1/accounts');
     expect(res.status).toBe(401);
   });
 
   it('needs the X-Branch-Id header', async () => {
     const { token } = await login(app, 'viewer@demo.test');
-    const res = await as(app, token).get('/api/v1/_ping');
+    const res = await as(app, token).get('/api/v1/accounts');
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('BRANCH_REQUIRED');
   });
 
   it('refuses a branch the user has no role in', async () => {
     const { token } = await login(app, 'clerk@demo.test'); // Clerk in DXB only
-    const res = await as(app, token, AUH()).get('/api/v1/_ping');
+    const res = await as(app, token, AUH()).get('/api/v1/accounts');
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('BRANCH_FORBIDDEN');
   });
 
   it('refuses a malformed branch id the same way', async () => {
     const { token } = await login(app, 'clerk@demo.test');
-    const res = await as(app, token, 'not-an-id').get('/api/v1/_ping');
+    const res = await as(app, token, 'not-an-id').get('/api/v1/accounts');
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('BRANCH_FORBIDDEN');
   });
 
-  it('lets a viewer in DXB through, with the branch from the header in the context', async () => {
+  it('lets a viewer in DXB read masters', async () => {
     const { token } = await login(app, 'viewer@demo.test');
-    const res = await as(app, token, DXB()).get('/api/v1/_ping');
+    const res = await as(app, token, DXB()).get('/api/v1/accounts');
     expect(res.status).toBe(200);
-    expect(res.body.ctx).toMatchObject({ branch: { code: 'DXB' }, role: 'Viewer' });
   });
 
   it('checks the permission of the role in the selected branch', async () => {
     const { token } = await login(app, 'accountant@demo.test');
-    const dxb = await as(app, token, DXB()).post('/api/v1/_ping').send({});
-    const auh = await as(app, token, AUH()).post('/api/v1/_ping').send({});
-    expect(dxb.status).toBe(200); // Accountant in DXB has voucher.post
+    const party = { type: 'customer', name: 'New Customer' };
+    const dxb = await as(app, token, DXB()).post('/api/v1/parties').send(party);
+    const auh = await as(app, token, AUH())
+      .post('/api/v1/parties')
+      .send({ ...party, name: 'Other' });
+    expect(dxb.status).toBe(201); // Accountant in DXB has master.manage
     expect(auh.status).toBe(403); // Viewer in AUH does not
-    expect(auh.body.error).toMatchObject({ code: 'FORBIDDEN', message: 'Missing permission voucher.post' });
+    expect(auh.body.error).toMatchObject({ code: 'FORBIDDEN', message: 'Missing permission master.manage' });
   });
 
   it('never takes company, branch, number, version or status from the body', async () => {
     const { token } = await login(app, 'admin@demo.test');
     const res = await as(app, token, DXB())
-      .post('/api/v1/_ping')
+      .post('/api/v1/parties')
       .send({
+        type: 'customer',
+        name: 'Body Fields Ltd',
         companyId: '000000000000000000000000',
         branchId: String(SHJ()),
         number: 'DXB-SI-2026-99999',
         version: 7,
         status: 'posted',
-        narration: 'kept',
       });
-    expect(res.status).toBe(200);
-    expect(res.body.body).toEqual({ narration: 'kept' });
-    expect(res.body.ctx.branch.code).toBe('DXB');
-    expect(res.body.ctx.companyId).toBe(String(seed.company._id));
+    expect(res.status).toBe(201);
+    const saved = await Party.findById(res.body.id).lean();
+    expect(String(saved.companyId)).toBe(String(seed.company._id));
+    expect(saved).not.toHaveProperty('branchId');
+    expect(saved).not.toHaveProperty('number');
   });
 
   it('refuses a user who has been deactivated, even with a valid token', async () => {
     const { token } = await login(app, 'viewer@demo.test');
     seed.users['viewer@demo.test'].isActive = false;
     await seed.users['viewer@demo.test'].save();
-    const res = await as(app, token, DXB()).get('/api/v1/_ping');
+    const res = await as(app, token, DXB()).get('/api/v1/accounts');
     expect(res.status).toBe(401);
   });
 });

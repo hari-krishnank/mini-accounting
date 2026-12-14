@@ -1,9 +1,8 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { authRoutes, meRoutes } from './auth.routes.js';
-import { auth } from '../middleware/auth.js';
-import { tenant } from '../middleware/tenant.js';
-import { permit } from '../middleware/permit.js';
+import { masterRoutes } from './master.routes.js';
+import { adminRoutes } from './admin.routes.js';
 
 export function apiRoutes(options = {}) {
   const router = Router();
@@ -14,16 +13,8 @@ export function apiRoutes(options = {}) {
 
   router.use('/auth', authRoutes(options));
   router.use('/me', meRoutes());
-
-  // TEMPORARY (P1): proves the auth → tenant → permit chain. Removed in P2.
-  const ping = (req, res) =>
-    res.json({
-      ok: true,
-      ctx: { ...req.ctx, permissions: [...req.ctx.permissions] },
-      body: req.body ?? {},
-    });
-  router.get('/_ping', auth, tenant, permit('voucher.view'), ping);
-  router.post('/_ping', auth, tenant, permit('voucher.post'), ping);
+  router.use(masterRoutes());
+  router.use(adminRoutes());
 
   return router;
 }

@@ -4,10 +4,12 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import { pinoHttp } from 'pino-http';
 import { env } from './config/env.js';
-import { logger } from './utils/logger.js';
+import { logger, httpLogSerializers } from './utils/logger.js';
 import { apiRoutes } from './routes/index.js';
 import { notFound } from './middleware/notFound.js';
 import { errorHandler } from './middleware/error.js';
+import swaggerUi from 'swagger-ui-express';
+import { openApiDoc } from './docs/swagger.js';
 
 // The Express app without listen(), so tests can use it with supertest.
 // options.loginRateLimit: login attempts per 15 minutes per IP (default 10).
@@ -32,15 +34,12 @@ export function createApp(options = {}) {
     pinoHttp({
       logger,
       autoLogging: env.NODE_ENV !== 'test',
-      // Never log headers: they carry the access token and the refresh cookie.
-      serializers: {
-        req: (req) => ({ method: req.method, url: req.url }),
-        res: (res) => ({ statusCode: res.statusCode }),
-      },
+      serializers: httpLogSerializers,
     }),
   );
 
   app.use('/api/v1', apiRoutes(options));
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApiDoc));
 
   app.use(notFound);
   app.use(errorHandler);

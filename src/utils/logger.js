@@ -8,3 +8,9 @@ export const logger = pino({
     transport: { target: 'pino-pretty', options: { colorize: true, translateTime: 'HH:MM:ss' } },
   }),
 });
+
+// Request log fields. Never log headers: they carry the access token and the refresh cookie.
+export const httpLogSerializers = {
+  req: (req) => ({ method: req.method, url: req.url }),
+  res: (res) => ({ statusCode: res.statusCode }),
+};
