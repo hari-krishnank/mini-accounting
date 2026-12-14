@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { authRoutes, meRoutes } from './auth.routes.js';
 import { masterRoutes } from './master.routes.js';
 import { adminRoutes } from './admin.routes.js';
+import { voucherRoutes } from './voucher.routes.js';
 
 export function apiRoutes(options = {}) {
   const router = Router();
@@ -13,6 +14,7 @@ export function apiRoutes(options = {}) {
 
   router.use('/auth', authRoutes(options));
   router.use('/me', meRoutes());
+  router.use('/vouchers', voucherRoutes());
   router.use(masterRoutes());
   router.use(adminRoutes());
 

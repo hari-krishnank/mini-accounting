@@ -9,3 +9,5 @@ export { Party } from './Party.js';
 export { Tax } from './Tax.js';
 export { Item } from './Item.js';
 export { Counter } from './Counter.js';
+export { Voucher } from './Voucher.js';
+export { LedgerEntry } from './LedgerEntry.js';

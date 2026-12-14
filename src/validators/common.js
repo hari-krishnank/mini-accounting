@@ -24,7 +24,10 @@ export const percent = z
 export const dateString = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-DD')
-  .refine((v) => new Date(`${v}T00:00:00Z`).toISOString().startsWith(v), 'Not a real date');
+  .refine((v) => {
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v); // rejects 2026-13-01, 2026-02-30
+  }, 'Not a real date');
 
 export const listQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),

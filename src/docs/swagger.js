@@ -82,5 +82,31 @@ export const openApiDoc = {
         body: true,
       }),
     },
+    '/vouchers': {
+      get: op(
+        'Vouchers',
+        'Voucher console: filters type, status, partyId, from, to, q; with summary',
+        'voucher.view',
+      ),
+      post: op(
+        'Vouchers',
+        'Create a draft, or post now with post:true (also needs voucher.post)',
+        'voucher.create',
+        {
+          body: true,
+        },
+      ),
+    },
+    '/vouchers/preview': {
+      post: op('Vouchers', 'Totals and ledger rows without saving or taking a number', 'voucher.create', {
+        body: true,
+      }),
+    },
+    '/vouchers/next-number': {
+      get: op('Vouchers', 'Tentative next number for ?type= (does not reserve it)', 'voucher.create'),
+    },
+    '/vouchers/{id}': {
+      get: op('Vouchers', 'One voucher with its ledger rows', 'voucher.view', { parameters: [id] }),
+    },
   },
 };
