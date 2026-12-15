@@ -37,11 +37,8 @@ The seed creates the company "Demo Trading LLC", 3 branches, financial year 2026
 
 ## API
 
-- Swagger UI: `http://localhost:4000/api/docs`
-- Postman: import [docs/postman_collection.json](docs/postman_collection.json) and, optionally, [docs/postman_environment.json](docs/postman_environment.json). Run it from top to bottom:
-  - **Log in** stores the token;
-  - **Me** picks the DXB branch;
-  - the master lists store the ids that the voucher requests use.
+- Swagger UI: `https://mini-accounting-api-bfff.onrender.com/api/docs`
+
 - Every request except login and health needs `Authorization: Bearer <token>`. Branch data also needs `X-Branch-Id: <branch id>`.
 - Money is always a decimal string such as `"1566.83"`, never a JSON number. The server computes every amount. A client that sends totals, VAT rates or line amounts gets a 400.
 - Errors always have this shape: `{ "error": { "code", "message", "fields" } }`.
