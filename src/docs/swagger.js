@@ -130,6 +130,33 @@ export const openApiDoc = {
         { parameters: [id], body: true },
       ),
     },
+    '/reports/statement': {
+      get: op(
+        'Reports',
+        'Account or party statement: ?accountId|partyId&from&to&page&limit. Opening, rows with running balance (Dr/Cr), totals, closing',
+        'report.view',
+      ),
+    },
+    '/reports/trial-balance': {
+      get: op('Reports', 'Trial balance ?asOf; balanced: true when Σdebit = Σcredit', 'report.view'),
+    },
+    '/reports/day-book': {
+      get: op('Reports', 'Ledger rows grouped by voucher ?from&to&page&limit', 'report.view'),
+    },
+    '/reports/profit-loss': {
+      get: op(
+        'Reports',
+        'Net sales, net purchases, gross profit, other income/expenses, net profit ?from&to',
+        'report.view',
+      ),
+    },
+    '/reports/balance-sheet': {
+      get: op(
+        'Reports',
+        'Assets, liabilities, equity incl. current-year profit ?asOf; balanced and difference',
+        'report.view',
+      ),
+    },
     '/vouchers/{id}/history': {
       get: op('Vouchers', 'Audit history, newest first, with field diffs', 'audit.view', {
         parameters: [id],

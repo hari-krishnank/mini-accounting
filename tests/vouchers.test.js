@@ -244,6 +244,19 @@ describe('GET /vouchers (console list)', () => {
     expect(march.body.summary).toEqual({ count: 3, total: '7816.83' }); // all 3, not just the page
   });
 
+  it('the summary total leaves out cancelled vouchers; the count still includes them', async () => {
+    const before = (await api('viewer').get('/api/v1/vouchers?type=SI')).body.summary;
+    const si = (
+      await api('accountant')
+        .post('/api/v1/vouchers')
+        .send(simpleSi(seed, { date: '2026-03-16' }))
+    ).body;
+    await api('accountant').post(`/api/v1/vouchers/${si.id}/cancel`).send({ reason: 'Entered twice' });
+    const after = (await api('viewer').get('/api/v1/vouchers?type=SI')).body.summary;
+    expect(after.count).toBe(before.count + 1);
+    expect(after.total).toBe(before.total);
+  });
+
   it('searches by number, party name and narration', async () => {
     const byNumber = await api('viewer').get('/api/v1/vouchers?q=PI-2026');
     expect(byNumber.body.data.map((v) => v.type)).toEqual(['PI']);

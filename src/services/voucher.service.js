@@ -920,7 +920,14 @@ export async function list(ctx, { type, status, partyId, createdBy, from, to, q,
       .lean(),
     Voucher.aggregate([
       { $match: filter },
-      { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$totals.totalCents' } } },
+      {
+        $group: {
+          _id: null,
+          count: { $sum: 1 },
+          // A cancelled voucher is listed and counted, but adds nothing to the total.
+          total: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 0, '$totals.totalCents'] } },
+        },
+      },
     ]),
   ]);
   const names = await namesFor(rows);
