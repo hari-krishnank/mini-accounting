@@ -135,6 +135,7 @@ export const listQuery = z
     from: dateString.optional(),
     to: dateString.optional(),
     q: z.string().trim().max(100).optional(),
+    sort: z.enum(['date', '-date', 'number', '-number', 'amount', '-amount']).default('-date'),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
   })

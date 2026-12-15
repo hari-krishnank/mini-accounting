@@ -889,7 +889,20 @@ export async function nextNumber(ctx, type) {
   return { next, tentative: true };
 }
 
-export async function list(ctx, { type, status, partyId, createdBy, from, to, q, page, limit }) {
+// Console sort options; _id breaks ties so pages never repeat or skip rows.
+const SORTS = {
+  date: { date: 1, _id: 1 },
+  '-date': { date: -1, _id: -1 },
+  number: { number: 1, _id: 1 },
+  '-number': { number: -1, _id: -1 },
+  amount: { 'totals.totalCents': 1, _id: 1 },
+  '-amount': { 'totals.totalCents': -1, _id: -1 },
+};
+
+export async function list(
+  ctx,
+  { type, status, partyId, createdBy, from, to, q, sort = '-date', page, limit },
+) {
   const filter = { ...scope(ctx) };
   if (type) filter.type = type;
   if (status) filter.status = status;
@@ -913,7 +926,7 @@ export async function list(ctx, { type, status, partyId, createdBy, from, to, q,
 
   const [rows, [summary]] = await Promise.all([
     Voucher.find(filter)
-      .sort({ date: -1, _id: -1 })
+      .sort(SORTS[sort])
       .skip((page - 1) * limit)
       .limit(limit)
       .select('number date type partyId totals.totalCents status createdBy branchId')

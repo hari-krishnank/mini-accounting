@@ -244,6 +244,25 @@ describe('GET /vouchers (console list)', () => {
     expect(march.body.summary).toEqual({ count: 3, total: '7816.83' }); // all 3, not just the page
   });
 
+  it('sorts by date, number or amount in either direction; unknown sorts are rejected', async () => {
+    const list = async (sort) => (await api('viewer').get(`/api/v1/vouchers?sort=${sort}`)).body.data;
+    const amounts = (rows) => rows.map((v) => Math.round(Number(v.amount) * 100));
+    const asc = (xs) => xs.every((x, i) => i === 0 || xs[i - 1] <= x);
+
+    expect(asc(amounts(await list('amount')))).toBe(true);
+    expect(asc(amounts(await list('-amount')).reverse())).toBe(true);
+    expect((await list('date')).map((v) => v.date)).toEqual([
+      '2026-01-01',
+      '2026-03-10',
+      '2026-03-15',
+      '2026-03-20',
+      '2026-04-02',
+    ]);
+    const numbered = (await list('number')).map((v) => v.number).filter(Boolean);
+    expect(numbered).toEqual([...numbered].sort());
+    expect((await api('viewer').get('/api/v1/vouchers?sort=party')).status).toBe(400);
+  });
+
   it('the summary total leaves out cancelled vouchers; the count still includes them', async () => {
     const before = (await api('viewer').get('/api/v1/vouchers?type=SI')).body.summary;
     const si = (
