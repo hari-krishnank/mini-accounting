@@ -9,7 +9,7 @@ import { apiRoutes } from './routes/index.js';
 import { notFound } from './middleware/notFound.js';
 import { errorHandler } from './middleware/error.js';
 import swaggerUi from 'swagger-ui-express';
-import { openApiDoc } from './docs/swagger.js';
+import { openApiDoc, swaggerUiOptions } from './docs/swagger.js';
 
 // The Express app without listen(), so tests can use it with supertest.
 // options.loginRateLimit: login attempts per 15 minutes per IP (default 10).
@@ -39,7 +39,7 @@ export function createApp(options = {}) {
   );
 
   app.use('/api/v1', apiRoutes(options));
-  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApiDoc));
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApiDoc, swaggerUiOptions));
 
   app.use(notFound);
   app.use(errorHandler);
