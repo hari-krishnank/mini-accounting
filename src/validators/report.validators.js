@@ -44,3 +44,18 @@ export const profitLossQuery = z
   .object({ ...base, ...range })
   .strict()
   .superRefine(fromBeforeTo);
+
+// L3 (SPEC.md §13.7) party ageing as of a date.
+export const ageingQuery = z
+  .object({
+    ...base,
+    type: z.enum(['customer', 'supplier']).default('customer'),
+    asOf: dateString.optional(),
+  })
+  .strict();
+
+// L3 (SPEC.md §13.8) VAT per month.
+export const vatQuery = z
+  .object({ ...base, ...range })
+  .strict()
+  .superRefine(fromBeforeTo);

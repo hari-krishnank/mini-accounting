@@ -43,6 +43,12 @@ const allocation = z
   })
   .strict();
 
+const exchangeRate = z
+  .string({ invalid_type_error: 'Send the exchange rate as a decimal string' })
+  .trim()
+  .regex(/^\d{1,9}(\.\d{1,6})?$/, 'Enter an exchange rate with up to 6 decimals')
+  .refine((v) => /[1-9]/.test(v), 'Exchange rate must be greater than 0');
+
 const MODE_FIELDS = {
   items: ['lines'],
   cash: ['cashBankAccountId', 'amount', 'discountAllowed', 'allocations'],
@@ -55,13 +61,26 @@ const fields = {
   partyId: objectId.nullable().optional(),
   narration: z.string().trim().max(500).optional(),
   reference: z.string().trim().max(100).optional(),
+  exchangeRate: exchangeRate.optional(),
   lines: z.array(line).max(200).optional(),
   journalLines: z.array(journalLine).max(200).optional(),
   cashBankAccountId: objectId.optional(),
   amount: money.optional(),
   discountAllowed: money.optional(),
-  // L2: one invoice per receipt. L3 lifts the limit without a schema change (SPEC.md §11).
-  allocations: z.array(allocation).max(1, 'A receipt can be linked to one invoice').optional(),
+  // L3: one receipt or payment can settle several invoices, each listed once (SPEC.md §11).
+  allocations: z
+    .array(allocation)
+    .max(100, 'At most 100 invoices per voucher')
+    .superRefine((list, ctx) => {
+      const seen = new Set();
+      list.forEach((a, i) => {
+        if (seen.has(a.invoiceId)) {
+          ctx.addIssue({ code: 'custom', path: [i, 'invoiceId'], message: 'This invoice is already listed' });
+        }
+        seen.add(a.invoiceId);
+      });
+    })
+    .optional(),
 };
 
 /** Fields that belong to another kind of voucher. */
@@ -130,6 +149,7 @@ export const listQuery = z
   .object({
     type: z.enum(VOUCHER_TYPE_CODES).optional(),
     status: z.enum(['draft', 'posted', 'cancelled']).optional(),
+    paymentStatus: z.enum(['unpaid', 'partly_paid', 'paid']).optional(), // SI / PI only
     partyId: objectId.optional(),
     createdBy: objectId.optional(),
     from: dateString.optional(),
@@ -142,3 +162,17 @@ export const listQuery = z
   .strict();
 
 export const nextNumberQuery = z.object({ type: z.enum(VOUCHER_TYPE_CODES) }).strict();
+
+/** POST /vouchers/bulk-post: each draft is posted in its own transaction. */
+export const bulkPostBody = z
+  .object({
+    ids: z
+      .array(objectId)
+      .min(1, 'Choose at least one voucher')
+      .max(100, 'At most 100 vouchers at a time')
+      .refine((ids) => new Set(ids).size === ids.length, 'A voucher is listed twice'),
+  })
+  .strict();
+
+/** GET /parties/:id/open-invoices. excludeVoucherId: the receipt being edited. */
+export const openInvoicesQuery = z.object({ excludeVoucherId: objectId.optional() }).strict();

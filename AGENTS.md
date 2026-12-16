@@ -1,7 +1,7 @@
 # AGENTS.md: rules for any AI agent working in this repo
 
 Read **SPEC.md** before changing anything. SPEC.md is the source of truth; PLAN.md explains the reasons.
-**Scope right now: L1 + L2 only.** Skip everything marked `[L3 · deferred]` in SPEC.md.
+**Scope:** L1, L2 and L3 are built. Items marked `[L3 · built]` in SPEC.md are live code: keep their tests passing like any other.
 
 ## How to work
 

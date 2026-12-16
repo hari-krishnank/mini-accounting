@@ -7,6 +7,8 @@ import { asyncHandler as h } from '../utils/asyncHandler.js';
 import { idParams } from '../validators/common.js';
 import * as v from '../validators/master.validators.js';
 import * as c from '../controllers/master.controller.js';
+import * as vc from '../controllers/voucher.controller.js';
+import { openInvoicesQuery } from '../validators/voucher.validators.js';
 
 const view = permit('master.view');
 const manage = permit('master.manage');
@@ -29,6 +31,13 @@ export function masterRoutes() {
   r.get('/parties', view, validate({ query: v.partyQuery }), h(c.listParties));
   r.post('/parties', manage, validate({ body: v.partyCreate }), h(c.createParty));
   r.patch('/parties/:id', manage, validate({ params: idParams, body: v.partyUpdate }), h(c.updateParty));
+  // L3: a branch's posted invoices still to be paid, for the receipt / payment allocation table.
+  r.get(
+    '/parties/:id/open-invoices',
+    permit('voucher.view'),
+    validate({ params: idParams, query: openInvoicesQuery }),
+    h(vc.openInvoices),
+  );
 
   r.get('/items', view, validate({ query: v.itemQuery }), h(c.listItems));
   r.post('/items', manage, validate({ body: v.itemCreate }), h(c.createItem));

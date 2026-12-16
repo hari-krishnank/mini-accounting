@@ -2,7 +2,7 @@
 
 A multi-branch accounting app. Sales, purchases, receipts, payments, journals, credit notes and debit notes post double-entry ledger rows. Vouchers get gap-free numbers, every change is audited, and reports are computed on the server. MERN stack.
 
-> L1 and L2 are complete: the API, its tests, the Postman collection and the React app. Deployment links and screenshots come next.
+> L1, L2 and L3 are complete: the API, its tests and the React app. Deployment links and screenshots come next.
 
 ## Run locally
 
@@ -51,6 +51,14 @@ The seed creates the company "Demo Trading LLC", 3 branches, financial year 2026
 ### Money
 
 Amounts are stored as whole cents (integers) and computed with `decimal.js`. Each line is rounded half-up to the cent, and the voucher totals are the sums of the rounded lines. The worked example from the brief gives net 1,492.22, VAT 74.61 and total 1,566.83. After a receipt of 1,000.00 the customer owes 566.83 Dr. Tests assert every one of these numbers.
+
+### Multi-currency
+
+Each party has an ISO currency code (default: the company base currency, AED). For a foreign party, a voucher requires an exchange rate expressed as AED per one foreign unit. Item values are calculated and rounded in the foreign currency first; every component is then converted and rounded separately to local cents. The ledger therefore always stays in AED, while the foreign values and rate are retained on the party-control ledger row. Exchange gain/loss on settlement remains out of scope.
+
+### Maker–checker
+
+An administrator can enable **Require maker–checker approval** in Settings. When it is on, a voucher creator cannot post their own voucher, including through `post: true`; a different user with both `voucher.post` and `voucher.approve` must post the draft. The setting is off by default, preserving the normal single-user posting flow.
 
 ### Voucher numbering
 
@@ -105,6 +113,9 @@ On both notes the VAT moves in the opposite direction to the original invoice, s
 - **Cancel:** needs a reason.
   - Reversal rows are added with the same dates as the originals, so the voucher nets to zero in every report period. Nothing is deleted, and the number stays used.
   - An invoice with a linked receipt cannot be cancelled until the link is removed (`409 HAS_LINKED_RECEIPT`).
+- **Copy** (`POST /vouchers/:id/copy`, needs `voucher.create`): makes a new draft with the same party, lines and amounts, dated today, with no number and no allocations. The draft remembers `copiedFrom`.
+- **Bulk post** (`POST /vouchers/bulk-post`, needs `voucher.post`, up to 100 ids): posts each draft in its own transaction, in order. One failure does not stop the others; the response lists `ok` or the error for each id and a `{posted, failed}` summary.
+- **Print / PDF:** `/vouchers/:id/print` in the app is an A4 layout. The browser's *Save as PDF* makes the PDF.
 - **Lock date:** per financial year. Nothing dated on or before it can be posted, edited, moved into the locked period or cancelled.
 
 ### Tenancy and permissions
@@ -118,6 +129,16 @@ On both notes the VAT moves in the opposite direction to the original invoice, s
 
 Every voucher action (create, update, post, cancel, delete) and every change to masters, users, roles, the lock date and settings writes an audit row in the same transaction. Each row stores before, after and a field-level diff (for example `totals.total: 1566.83 → 1817.21`). Audit rows cannot be changed: the model throws on any update or delete, and there is no route that changes them. `GET /vouchers/:id/history` returns a voucher's history.
 
+Logins (`auth.login`), failed logins (`auth.login_failed`, with the reason: wrong password or inactive user) and logouts are audited too, with IP and user agent. An unknown email is only written to the server log, so the audit table can't be filled with junk.
+
+`GET /audit` (needs `audit.view`) is the audit report: filters on user, action, entity, date range and free text, server-side paging, and CSV/Excel export (at most 10,000 rows; the response says when it was cut).
+
+### Allocations and payment status
+
+A receipt (RV) or payment (PV) can be split across up to 100 open invoices of its party, each invoice at most once. Each allocation must be > 0 and no more than the invoice's outstanding amount, and the sum must not exceed the receipt amount + discount (`422 OVER_ALLOCATED`). What is left stays on account. `GET /parties/:id/open-invoices` lists posted invoices with an outstanding balance, oldest first. Pass `excludeVoucherId` when editing, so the receipt's own allocations count as still open.
+
+Invoices store `paidCents`, the sum of posted allocations. It is changed with a guarded `$inc` in the same transaction as the receipt, so two receipts cannot over-pay one invoice. Editing or cancelling a receipt moves its allocations back. A posted SI/PI shows **Unpaid** (paid = 0), **Partly paid** or **Paid** (paid ≥ total). The console can filter on it (`paymentStatus=unpaid|partly_paid|paid`).
+
 ### Reports
 
 Reports are computed by MongoDB aggregation over the ledger rows. Reversals are included, so cancelled vouchers net to zero. Totals never come from a page of rows.
@@ -128,6 +149,8 @@ Reports are computed by MongoDB aggregation over the ledger rows. Reversals are 
 - **Profit & loss:** net sales, net purchases, gross profit, other income and expenses, net profit.
 - **Balance sheet:** this year's profit is shown under equity. The response includes `balanced` and `difference`, which must be 0.
 - **All branches** (`allBranches=true`): needs `report.allBranches` (Admin only). Adds a per-branch breakdown; the main figures are the combined total.
+- **Party ageing** (`/reports/ageing?type=customer|supplier&asOf=`): each invoice's outstanding amount on the as-of date (total − allocations of receipts dated on or before it), put in 0–30, 31–60, 61–90 and 90+ day buckets by invoice date. Credit notes, receipts not linked to an invoice and journals are shown as *Unallocated credits*, so the Balance column always equals the party's ledger balance.
+- **VAT report** (`/reports/vat?from=&to=`): by month, Output VAT (credits − debits on VAT Output) and Input VAT (debits − credits on VAT Input) from the ledger, taxable sales (SI − CN net) and taxable purchases (PI − DN net), and net payable = output − input.
 - **Export:** `format=csv` or `format=xlsx` on any report. Excel amounts are numeric cells. Text that a spreadsheet would run as a formula is neutralised.
 
 ## Indexes
@@ -153,7 +176,7 @@ Reports are computed by MongoDB aggregation over the ledger rows. Reversals are 
 
 ## Tests
 
-`cd server && npm test` runs 193 tests on an in-memory MongoDB replica set with real transactions.
+`cd server && npm test` runs 227 tests on an in-memory MongoDB replica set with real transactions.
 
 | Required test (brief) | What it proves | File |
 |---|---|---|
@@ -176,6 +199,12 @@ Also covered:
 - exports and the all-branches view (`reports.test.js`);
 - the demo seed (`seed.test.js`).
 
+L3 tests:
+- one receipt split across 3 invoices gives Paid / Partly paid / Unpaid; over-allocation rolls back everything; edit and cancel move allocations; open-invoices list (`allocation.test.js`, T17);
+- copy, bulk post with partial failure (`copy-bulk.test.js`);
+- audit report filters, branch scope, export and login / failed-login rows (`audit-report.test.js`);
+- ageing buckets as of a date, unallocated credits = balance, VAT by month (`ageing-vat.test.js`).
+
 ## Frontend
 
 React 19 + Vite, TanStack Query, React Hook Form, Tailwind 4 with shadcn/ui components (Radix primitives, lucide icons). Lists and pickers keep native `<select>`s, so keyboard use and screen readers work without extra code. The voucher form uses the same money code as the server, so its live totals always match what is saved.
@@ -183,7 +212,7 @@ React 19 + Vite, TanStack Query, React Hook Form, Tailwind 4 with shadcn/ui comp
 - **Sign-in:** the access token is kept in memory only. A reload signs you in again silently with the refresh cookie, and tabs take turns refreshing so a rotated cookie is never reused.
 - **Branches:** the branch switcher sets `X-Branch-Id`. Menu items, buttons and routes follow your role in that branch (403 page otherwise).
 - **Voucher console:** filters, search and paging are kept in the URL.
-- **Voucher form:** one form for all 7 types. It has live totals, a Dr/Cr preview from the server, and a receipt/payment link to an invoice. A journal can't be posted until debit equals credit. A double click or Ctrl+S saves once. Server errors appear under the matching field.
+- **Voucher form:** one form for all 7 types. It has live totals, a Dr/Cr preview from the server, and receipt/payment allocations across invoices. A journal can't be posted until debit equals credit. A double click or Ctrl+S saves once. Server errors appear under the matching field.
 - **Keyboard:**
   - Enter moves to the next field, and adds a line after the last cell.
   - Insert adds a line.
@@ -192,28 +221,24 @@ React 19 + Vite, TanStack Query, React Hook Form, Tailwind 4 with shadcn/ui comp
 - **Amounts:** show `1,234,567.89` while you type. The form stores the raw string, never a float.
 - **Voucher page:** post, cancel with a reason, delete a draft, and a History tab showing each change as old → new.
 - **Reports:** statement, trial balance, day book, P&L and balance sheet. Export to CSV or Excel. Admins get an all-branches view with a per-branch breakdown.
+- **Receipts and payments:** an allocation table of the party's open invoices with an amount per invoice, *Auto-allocate (oldest first)* and *Clear*. The footer shows the allocated total and what is left on account.
+- **Console:** payment-status filter and badge; tick drafts and *Post selected* for bulk post, with a list of the ones that failed.
+- **Voucher page:** *Copy* (opens the new draft) and *Print* (A4 view, Save as PDF).
+- **Party ageing, VAT report and audit report** pages with filters and CSV/Excel export.
+- **Session expiry:** when the refresh token is no longer valid, the app goes to the login page with a notice. After signing in, the user returns to the same page (path, filters and query string). An unsaved voucher form is kept in sessionStorage for the same user and restored, with a banner and a *Discard them* link. Logging out clears both.
+- **Screen sizes:** checked at 1366 px and 768 px (no horizontal page scroll; wide tables scroll inside their card; the top menu collapses into a drawer on narrow screens).
 - **Admin:** users with a branch × role grid, a roles tick grid, the period lock and settings.
 
 `cd client && npm test` runs the money, form-model and amount-input unit tests. The screens were checked with a scripted browser walk-through of SPEC.md §18 (62 steps across P6 and P7).
 
 ## What is missing
 
-These items from the brief's L3 level are designed in [SPEC.md](SPEC.md) §20 but not built yet:
-
-- multi-currency parties;
-- maker–checker approval;
-- one receipt allocated across several invoices, with Unpaid / Partly paid / Paid status;
-- copy, print/PDF and bulk post;
-- the audit report and logging of logins;
-- party ageing and the VAT report;
-- responsive layouts at 1366 px and 768 px;
-- reusable AI prompt commands.
-
-Also out of scope: exchange gain/loss, inventory and stock valuation, and year-end closing entries. The balance sheet shows earlier years' profit as retained earnings instead.
+Out of scope: exchange gain/loss, inventory and stock valuation, and year-end closing entries. The balance sheet shows earlier years' profit as retained earnings instead.
 
 ## Docs
 
 - [PLAN.md](PLAN.md): plan, design and reasons
 - [SPEC.md](SPEC.md): implementation specification
 - [AGENTS.md](AGENTS.md): rules for AI coding agents
+- [.claude/commands/](.claude/commands/): reusable prompt commands (`/new-report`, used for ageing and VAT; `/new-voucher-type`)
 - [PROMPTS.md](PROMPTS.md) and [AI-REVIEW.md](AI-REVIEW.md): how AI was used, and the mistakes caught

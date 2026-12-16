@@ -3,7 +3,9 @@ import bcrypt from 'bcryptjs';
 import { User, RefreshToken, Branch, Role, Company, FinancialYear } from '../models/index.js';
 import { AppError } from '../utils/AppError.js';
 import { toDateString } from '../utils/dates.js';
+import { logger } from '../utils/logger.js';
 import { signAccessToken, newRefreshToken, hashRefreshToken, refreshTtlMs } from './token.service.js';
+import * as audit from './audit.service.js';
 
 const invalidCredentials = () => new AppError('INVALID_CREDENTIALS', 401, 'Email or password is incorrect');
 const refreshInvalid = () => new AppError('REFRESH_INVALID', 401, 'Session expired, please log in again');
@@ -59,12 +61,40 @@ export async function branchesFor(user) {
 
 const publicUser = (u) => ({ id: String(u._id), name: u.name, email: u.email });
 
+/**
+ * L3: logins, failed logins and logouts go to the audit log as company-wide rows (branchId null).
+ * An unknown email belongs to no company, so it only goes to the server log.
+ */
+function logAuth(user, action, meta, reason = null) {
+  return audit.log({
+    ctx: {
+      companyId: user.companyId,
+      branchId: null,
+      userId: user._id,
+      userName: user.name,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+    },
+    action,
+    entity: 'auth',
+    entityId: user._id,
+    entityLabel: user.email,
+    reason,
+  });
+}
+
 export async function login({ email, password }, meta) {
-  const user = await User.findOne({ email: email.toLowerCase(), isActive: true }).select('+passwordHash');
+  // Inactive users are found too, so their attempt is logged; they are still refused.
+  const user = await User.findOne({ email: email.toLowerCase() }).select('+passwordHash');
   const ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
-  if (!user || !ok) throw invalidCredentials();
+  if (!user || !ok || !user.isActive) {
+    if (user) await logAuth(user, 'auth.login_failed', meta, ok ? 'User is inactive' : 'Wrong password');
+    else logger.warn({ ip: meta.ip }, 'login failed: unknown email');
+    throw invalidCredentials(); // the same answer in every case
+  }
 
   const { token: refreshToken } = await issueRefreshToken(user._id, crypto.randomUUID(), meta);
+  await logAuth(user, 'auth.login', meta);
   const branches = await branchesFor(user);
 
   return {
@@ -124,12 +154,15 @@ export async function refresh(presented, meta) {
   return { accessToken: signAccessToken(user), refreshToken: next };
 }
 
-export async function logout(presented) {
+export async function logout(presented, meta = {}) {
   if (!presented) return;
-  await RefreshToken.updateOne(
+  const row = await RefreshToken.findOneAndUpdate(
     { tokenHash: hashRefreshToken(presented), revokedAt: null },
     { $set: { revokedAt: new Date() } },
-  );
+  ).lean();
+  if (!row) return;
+  const user = await User.findById(row.userId).select('companyId name email').lean();
+  if (user) await logAuth(user, 'auth.logout', meta);
 }
 
 export async function me(userId, companyId) {

@@ -8,7 +8,7 @@ const companySchema = new mongoose.Schema(
     settings: {
       totalRounding: { type: String, enum: ['none', '0.05', '1.00'], default: 'none' },
       creditLimitMode: { type: String, enum: ['block', 'warn'], default: 'block' },
-      // makerChecker: [L3 · deferred]
+      makerChecker: { type: Boolean, default: false },
     },
   },
   { timestamps: true },

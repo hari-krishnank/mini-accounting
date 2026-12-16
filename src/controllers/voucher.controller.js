@@ -27,3 +27,7 @@ export const cancel = async (req, res) =>
   res.json(await svc.cancel(req.ctx, req.valid.params.id, req.valid.body, ifMatch(req)));
 export const remove = async (req, res) => res.json(await svc.remove(req.ctx, req.valid.params.id));
 export const history = async (req, res) => res.json(await svc.history(req.ctx, req.valid.params.id));
+export const copy = async (req, res) => res.status(201).json(await svc.copy(req.ctx, req.valid.params.id));
+export const bulkPost = async (req, res) => res.json(await svc.bulkPost(req.ctx, req.valid.body.ids));
+export const openInvoices = async (req, res) =>
+  res.json(await svc.openInvoices(req.ctx, req.valid.params.id, req.valid.query));

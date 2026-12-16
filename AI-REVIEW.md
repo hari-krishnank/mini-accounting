@@ -133,3 +133,33 @@ Each entry: what the AI wrote, why it was wrong, how it was fixed, and which tes
 **Problem:** the picker focused the chosen day in a layout effect when it opened. Radix mounts the pop-up's portal one render later, so the day button was not in the page yet. Arrow keys and Enter went nowhere.
 **Fix:** focus moves to the day in the pop-up's `onOpenAutoFocus`, which runs once it is in the page.
 **Guarded by:** the check "date picker: arrows + Enter pick the next day".
+
+## 18. Wrong expected numbers in the new ageing test
+
+**Found by:** the first run of `ageing-vat.test.js`.
+**Problem:** for the second as-of date (10 July) the test still expected the 10 April invoice in the 61–90 bucket. By then it is 91 days old, so it belongs in 90+. The 0–30 total was wrong too: it left out the 20 June and 5 July invoices. The code was right; the hand-worked expectation was not.
+**Fix:** the expectation was corrected (90+ = 566.83, 0–30 = 3,133.66) after recounting the days by hand. The code was not changed to fit the test.
+
+## 19. Test allocated more than the receipt
+
+**Found by:** the open-invoices test in `allocation.test.js` failing with `422 OVER_ALLOCATED`.
+**Problem:** the test allocated 1,566.83 from a 1,000.00 receipt. The server correctly refused it.
+**Fix:** the test's receipt amount became 1,566.83. This confirmed the over-allocation guard works.
+
+## 20. A literal BOM character in the CSV export code
+
+**Found by:** ESLint (`no-irregular-whitespace`).
+**Problem:** an edit made with a script wrote the byte-order mark as a raw invisible character instead of the `﻿` escape. It worked but could not be seen or reviewed.
+**Fix:** replaced with the `﻿` escape.
+
+## 21. New behaviour broke the expectations of existing tests
+
+**Found by:** the full test run after logins were audited and list rows gained `paymentStatus`.
+**Problem:** `audit.test.js` counted all audit rows, which now include the `auth.login` rows written when the test logs in. `vouchers.test.js` compared list rows exactly and did not know the new field. Separately, `masters.test.js` was already failing before this work because the maker–checker change added `makerChecker` to settings.
+**Fix:** the audit test now counts only `entity: 'voucher'` rows, which is what it means to check; the list and settings expectations include the new fields. No assertion was dropped.
+
+## 22. Allocation footer read as one muddled line
+
+**Found by:** a screenshot from the browser walk-through.
+**Problem:** the footer said "Allocated · on account 1,433.17" with 566.83 at the far right, so it was unclear which number was which.
+**Fix:** two rows: "Allocated" and "Left on account" (or "Over-allocated by", in red).

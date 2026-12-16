@@ -16,7 +16,16 @@ import { VOUCHER_TYPES } from '../constants/voucherTypes.js';
 import { AppError } from '../utils/AppError.js';
 import { toDateString, fromDateString } from '../utils/dates.js';
 import { containsRegex } from '../utils/pagination.js';
-import { toCents, fromCents, lineCalc, sumLines, roundTotal, formatCents } from './money.js';
+import {
+  toCents,
+  fromCents,
+  lineCalc,
+  sumLines,
+  roundTotal,
+  roundCents,
+  formatCents,
+  Decimal,
+} from './money.js';
 import { buildRows, assertBalanced } from './posting.js';
 import { takeNumber, peekNumber } from './numbering.js';
 import * as audit from './audit.service.js';
@@ -80,7 +89,9 @@ async function resolveParty(ctx, body, typeInfo) {
   return party;
 }
 
-async function buildItemLines(ctx, lines) {
+const localCents = (foreignCents, exchangeRate) => roundCents(new Decimal(foreignCents).times(exchangeRate));
+
+async function buildItemLines(ctx, lines, exchangeRate) {
   const items = await Item.find({
     _id: { $in: lines.map((l) => l.itemId) },
     companyId: ctx.companyId,
@@ -103,7 +114,15 @@ async function buildItemLines(ctx, lines) {
     }
     const vatPct = taxById.get(String(item.taxId))?.ratePct ?? '0';
     const rateCents = toCents(l.rate);
-    const calc = lineCalc({ qty: l.qty, rateCents, discountPct: l.discountPct, vatPct });
+    const fx = lineCalc({ qty: l.qty, rateCents, discountPct: l.discountPct, vatPct });
+    // Convert each already-rounded foreign component; never convert an unrounded total.
+    const calc = {
+      amountCents: localCents(fx.amountCents, exchangeRate),
+      discountCents: localCents(fx.discountCents, exchangeRate),
+      netCents: localCents(fx.netCents, exchangeRate),
+      vatCents: localCents(fx.vatCents, exchangeRate),
+      totalCents: localCents(fx.totalCents, exchangeRate),
+    };
     return {
       itemId: item._id,
       description: l.description || item.name,
@@ -112,6 +131,12 @@ async function buildItemLines(ctx, lines) {
       discountPct: l.discountPct,
       vatPct,
       ...calc,
+      fxRateCents: rateCents,
+      fxAmountCents: fx.amountCents,
+      fxDiscountCents: fx.discountCents,
+      fxNetCents: fx.netCents,
+      fxVatCents: fx.vatCents,
+      fxTotalCents: fx.totalCents,
     };
   });
   if (Object.keys(errors).length) throw invalid(errors);
@@ -165,12 +190,18 @@ async function prepare(ctx, body, { forPosting, excludeVoucherId = null }) {
   const [fy, acc, company] = await Promise.all([
     activeYear(ctx.companyId),
     systemAccounts(ctx.companyId),
-    Company.findById(ctx.companyId).select('settings').lean(),
+    Company.findById(ctx.companyId).select('settings baseCurrency').lean(),
   ]);
   const date = fromDateString(body.date);
   if (forPosting) assertPostableDate(date, fy);
 
   const party = await resolveParty(ctx, body, typeInfo);
+  const currency = party?.currency ?? company.baseCurrency;
+  const isForeign = Boolean(party && currency !== company.baseCurrency);
+  if (isForeign && !body.exchangeRate) {
+    throw invalid({ exchangeRate: 'Enter the local-currency rate for this foreign party' });
+  }
+  const exchangeRate = isForeign ? body.exchangeRate : '1';
   const v = {
     companyId: oid(ctx.companyId),
     branchId: oid(ctx.branchId),
@@ -178,6 +209,9 @@ async function prepare(ctx, body, { forPosting, excludeVoucherId = null }) {
     type: body.type,
     date,
     partyId: party?._id ?? null,
+    currency,
+    exchangeRate,
+    _isForeign: isForeign,
     narration: body.narration ?? '',
     reference: body.reference ?? '',
     lines: [],
@@ -190,7 +224,7 @@ async function prepare(ctx, body, { forPosting, excludeVoucherId = null }) {
   };
 
   if (typeInfo.mode === 'items') {
-    v.lines = await buildItemLines(ctx, body.lines ?? []);
+    v.lines = await buildItemLines(ctx, body.lines ?? [], exchangeRate);
     const sum = sumLines(v.lines);
     const { roundedCents, roundOffCents } = roundTotal(sum.totalCents, company.settings.totalRounding);
     v.totals = { ...sum, roundOffCents, totalCents: roundedCents };
@@ -200,8 +234,10 @@ async function prepare(ctx, body, { forPosting, excludeVoucherId = null }) {
       if (!ok) throw invalid({ cashBankAccountId: 'Choose Cash or Bank' });
       v.cashBankAccountId = oid(body.cashBankAccountId);
     }
-    v.amountCents = body.amount ? toCents(body.amount) : 0;
-    v.discountAllowedCents = body.discountAllowed ? toCents(body.discountAllowed) : 0;
+    v.fxAmountCents = body.amount ? toCents(body.amount) : 0;
+    v.fxDiscountAllowedCents = body.discountAllowed ? toCents(body.discountAllowed) : 0;
+    v.amountCents = localCents(v.fxAmountCents, exchangeRate);
+    v.discountAllowedCents = localCents(v.fxDiscountAllowedCents, exchangeRate);
     v.totals = {
       ...v.totals,
       amountCents: v.amountCents,
@@ -210,12 +246,14 @@ async function prepare(ctx, body, { forPosting, excludeVoucherId = null }) {
     };
     v.allocations = (body.allocations ?? []).map((a) => ({
       invoiceId: oid(a.invoiceId),
-      amountCents: toCents(a.amount),
+      fxAmountCents: toCents(a.amount),
+      amountCents: localCents(toCents(a.amount), exchangeRate),
     }));
     const allocated = v.allocations.reduce((t, a) => t + a.amountCents, 0);
     if (allocated > v.amountCents + v.discountAllowedCents) {
-      throw new AppError('OVER_ALLOCATED', 422, 'The linked amount is more than this voucher', {
-        'allocations.0.amount': `At most ${formatCents(v.amountCents + v.discountAllowedCents)}`,
+      const max = formatCents(v.amountCents + v.discountAllowedCents);
+      throw new AppError('OVER_ALLOCATED', 422, `The allocations add up to more than this voucher (${max})`, {
+        allocations: `The allocations add up to ${formatCents(allocated)}; at most ${max}`,
       });
     }
   } else {
@@ -288,7 +326,15 @@ async function namesFor(vouchers, ledger = []) {
         .map(String),
     ),
   ];
-  const [accounts, parties, users, branches] = await Promise.all([
+  const voucherIds = [
+    ...new Set(
+      vouchers
+        .flatMap((v) => [v.copiedFrom, ...(v.allocations ?? []).map((a) => a.invoiceId)])
+        .filter(Boolean)
+        .map(String),
+    ),
+  ];
+  const [accounts, parties, users, branches, linked] = await Promise.all([
     Account.find({ _id: { $in: accountIds } })
       .select('code name')
       .lean(),
@@ -301,6 +347,11 @@ async function namesFor(vouchers, ledger = []) {
     Branch.find({ _id: { $in: ids('branchId') } })
       .select('code')
       .lean(),
+    voucherIds.length
+      ? Voucher.find({ _id: { $in: voucherIds } })
+          .select('number date')
+          .lean()
+      : [],
   ]);
   const map = (list, f) => new Map(list.map((d) => [String(d._id), f(d)]));
   return {
@@ -308,7 +359,16 @@ async function namesFor(vouchers, ledger = []) {
     party: map(parties, (p) => ({ id: String(p._id), name: p.name })),
     user: map(users, (u) => ({ id: String(u._id), name: u.name })),
     branch: map(branches, (b) => ({ id: String(b._id), code: b.code })),
+    voucher: map(linked, (x) => ({ id: String(x._id), number: x.number, date: toDateString(x.date) })),
   };
+}
+
+/** SI / PI only (L3): from the posted allocations summed in paidCents. Null for other vouchers. */
+export function paymentStatus(v) {
+  if (!['SI', 'PI'].includes(v.type) || v.status !== 'posted') return null;
+  const paid = v.paidCents ?? 0;
+  if (paid <= 0) return 'unpaid';
+  return paid >= (v.totals?.totalCents ?? 0) ? 'paid' : 'partly_paid';
 }
 
 const lookup = (m, id) => (id ? (m.get(String(id)) ?? null) : null);
@@ -324,20 +384,29 @@ function voucherDto(v, ledger, names) {
     date: toDateString(v.date),
     branch: lookup(names.branch, v.branchId),
     party: lookup(names.party, v.partyId),
+    currency: v.currency,
+    exchangeRate: v.exchangeRate,
     narration: v.narration,
     reference: v.reference,
     lines: (v.lines ?? []).map((l) => ({
       itemId: String(l.itemId),
       description: l.description,
       qty: l.qty,
-      rate: fromCents(l.rateCents),
+      rate: fromCents(l.fxRateCents ?? l.rateCents),
       discountPct: l.discountPct,
       vatPct: l.vatPct,
-      amount: fromCents(l.amountCents),
-      discount: fromCents(l.discountCents),
-      net: fromCents(l.netCents),
-      vat: fromCents(l.vatCents),
-      total: fromCents(l.totalCents),
+      amount: fromCents(l.fxAmountCents ?? l.amountCents),
+      discount: fromCents(l.fxDiscountCents ?? l.discountCents),
+      net: fromCents(l.fxNetCents ?? l.netCents),
+      vat: fromCents(l.fxVatCents ?? l.vatCents),
+      total: fromCents(l.fxTotalCents ?? l.totalCents),
+      local: {
+        amount: fromCents(l.amountCents),
+        discount: fromCents(l.discountCents),
+        net: fromCents(l.netCents),
+        vat: fromCents(l.vatCents),
+        total: fromCents(l.totalCents),
+      },
     })),
     journalLines: (v.journalLines ?? []).map((l) => ({
       account: lookup(names.account, l.accountId),
@@ -347,8 +416,9 @@ function voucherDto(v, ledger, names) {
       memo: l.memo,
     })),
     cashBankAccount: lookup(names.account, v.cashBankAccountId),
-    amount: fromCents(v.amountCents),
-    discountAllowed: fromCents(v.discountAllowedCents),
+    amount: fromCents(v.fxAmountCents ?? v.amountCents),
+    localAmount: fromCents(v.amountCents),
+    discountAllowed: fromCents(v.fxDiscountAllowedCents ?? v.discountAllowedCents),
     totals: {
       amount: fromCents(t.amountCents),
       discount: fromCents(t.discountCents),
@@ -358,15 +428,27 @@ function voucherDto(v, ledger, names) {
       total: fromCents(t.totalCents),
     },
     paid: fromCents(v.paidCents),
-    allocations: (v.allocations ?? []).map((a) => ({
-      invoiceId: String(a.invoiceId),
-      amount: fromCents(a.amountCents),
-    })),
+    paymentStatus: paymentStatus(v),
+    copiedFrom: v.copiedFrom
+      ? (lookup(names.voucher, v.copiedFrom) ?? { id: String(v.copiedFrom), number: null })
+      : null,
+    allocations: (v.allocations ?? []).map((a) => {
+      const invoice = lookup(names.voucher, a.invoiceId);
+      return {
+        invoiceId: String(a.invoiceId),
+        number: invoice?.number ?? null,
+        date: invoice?.date ?? null,
+        amount: fromCents(a.fxAmountCents ?? a.amountCents),
+      };
+    }),
     ledger: ledger.map((r) => ({
       account: lookup(names.account, r.accountId),
       party: lookup(names.party, r.partyId),
       debit: fromCents(r.debitCents),
       credit: fromCents(r.creditCents),
+      fxCurrency: r.fxCurrency ?? null,
+      fxAmount: r.fxAmountCents === null || r.fxAmountCents === undefined ? null : fromCents(r.fxAmountCents),
+      fxRate: r.fxRate ?? null,
       isReversal: Boolean(r.isReversal),
     })),
     createdBy: lookup(names.user, v.createdBy),
@@ -384,6 +466,16 @@ const scope = (ctx) => ({ companyId: oid(ctx.companyId), branchId: oid(ctx.branc
 function need(ctx, permission) {
   if (!ctx.permissions.has(permission)) {
     throw new AppError('FORBIDDEN', 403, `Missing permission ${permission}`);
+  }
+}
+
+/** When enabled, a maker must hand their draft to a different user with voucher.approve. */
+async function assertMakerChecker(ctx, makerId) {
+  const company = await Company.findById(ctx.companyId).select('settings.makerChecker').lean();
+  if (!company?.settings?.makerChecker) return;
+  need(ctx, 'voucher.approve');
+  if (String(makerId) === String(ctx.userId)) {
+    throw new AppError('SELF_APPROVAL', 403, 'You cannot approve or post a voucher you created');
   }
 }
 
@@ -429,6 +521,8 @@ const editable = (v) => ({
   fyId: v.fyId,
   date: v.date,
   partyId: v.partyId,
+  currency: v.currency,
+  exchangeRate: v.exchangeRate,
   narration: v.narration,
   reference: v.reference,
   lines: v.lines,
@@ -436,6 +530,8 @@ const editable = (v) => ({
   cashBankAccountId: v.cashBankAccountId,
   amountCents: v.amountCents,
   discountAllowedCents: v.discountAllowedCents,
+  fxAmountCents: v.fxAmountCents,
+  fxDiscountAllowedCents: v.fxDiscountAllowedCents,
   allocations: v.allocations,
   totals: v.totals,
 });
@@ -449,22 +545,23 @@ function bodyFromVoucher(v) {
     partyId: v.partyId ? String(v.partyId) : undefined,
     narration: v.narration,
     reference: v.reference,
+    exchangeRate: v.exchangeRate,
   };
   if (mode === 'items') {
     body.lines = v.lines.map((l) => ({
       itemId: String(l.itemId),
       description: l.description,
       qty: l.qty,
-      rate: fromCents(l.rateCents),
+      rate: fromCents(l.fxRateCents ?? l.rateCents),
       discountPct: l.discountPct,
     }));
   } else if (mode === 'cash') {
     body.cashBankAccountId = v.cashBankAccountId ? String(v.cashBankAccountId) : undefined;
-    body.amount = fromCents(v.amountCents);
-    if (v.type === 'RV') body.discountAllowed = fromCents(v.discountAllowedCents);
+    body.amount = fromCents(v.fxAmountCents ?? v.amountCents);
+    if (v.type === 'RV') body.discountAllowed = fromCents(v.fxDiscountAllowedCents ?? v.discountAllowedCents);
     body.allocations = v.allocations.map((a) => ({
       invoiceId: String(a.invoiceId),
-      amount: fromCents(a.amountCents),
+      amount: fromCents(a.fxAmountCents ?? a.amountCents),
     }));
   } else {
     body.journalLines = v.journalLines.map((l) => ({
@@ -490,6 +587,15 @@ function insertLedger(v, rows, { voucherId, number }, session) {
       voucherNo: number,
       date: v.date,
       narration: v.narration,
+      ...(r.partyId &&
+        v._isForeign && {
+          fxCurrency: v.currency,
+          fxAmountCents:
+            v.type === 'RV' || v.type === 'PV'
+              ? v.fxAmountCents + v.fxDiscountAllowedCents
+              : (v.lines ?? []).reduce((total, line) => total + (line.fxTotalCents ?? line.totalCents), 0),
+          fxRate: v.exchangeRate,
+        }),
     })),
     { session },
   );
@@ -562,7 +668,10 @@ export async function preview(ctx, body) {
 
 /** §10.1 POST /vouchers: a draft, or posted at once with post:true. */
 export async function create(ctx, body) {
-  if (body.post) need(ctx, 'voucher.post');
+  if (body.post) {
+    need(ctx, 'voucher.post');
+    await assertMakerChecker(ctx, ctx.userId);
+  }
   const { v, rows, fy, warnings } = await prepare(ctx, body, { forPosting: body.post });
 
   const id = await inTransaction(async (session) => {
@@ -716,6 +825,7 @@ export async function update(ctx, id, body, ifMatch) {
 export async function postDraft(ctx, id, ifMatch) {
   need(ctx, 'voucher.post');
   const old = await loadOwn(ctx, id);
+  await assertMakerChecker(ctx, old.createdBy);
   if (old.status !== 'draft') throw invalidState('Only a draft can be posted');
   if (ifMatch !== undefined && ifMatch !== old.version) throw versionConflict();
 
@@ -877,6 +987,119 @@ export async function history(ctx, id) {
   return audit.historyFor(ctx, 'voucher', id);
 }
 
+/**
+ * L3 (SPEC.md §10.7) POST /vouchers/:id/copy: a new draft with the same header and lines, dated
+ * today, with no number and no allocations. Amounts are recomputed from today's masters.
+ */
+export async function copy(ctx, id) {
+  need(ctx, 'voucher.create');
+  const src = await loadOwn(ctx, id);
+  const body = { ...bodyFromVoucher(src), date: toDateString(new Date()) };
+  if (body.allocations) body.allocations = [];
+  const { v } = await prepare(ctx, body, { forPosting: false });
+
+  const newId = await inTransaction(async (session) => {
+    const [saved] = await Voucher.create(
+      [
+        {
+          ...v,
+          createdBy: oid(ctx.userId),
+          version: 1,
+          status: 'draft',
+          number: null,
+          copiedFrom: src._id,
+        },
+      ],
+      { session },
+    );
+    await audit.log(
+      {
+        ctx,
+        action: 'voucher.copy',
+        entity: 'voucher',
+        entityId: saved._id,
+        entityLabel: label(saved),
+        reason: `Copied from ${label(src)}`,
+        after: await loadDto(ctx, saved._id, session),
+      },
+      session,
+    );
+    return saved._id;
+  });
+  return loadDto(ctx, newId);
+}
+
+/**
+ * L3 POST /vouchers/bulk-post { ids }: posts each draft with postDraft, so each one runs every
+ * check and gets its number in its own transaction. One failure does not stop the others.
+ */
+export async function bulkPost(ctx, ids) {
+  need(ctx, 'voucher.post');
+  const results = [];
+  for (const id of ids) {
+    try {
+      const v = await postDraft(ctx, id);
+      results.push({ id, ok: true, number: v.number, warnings: v.warnings });
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err; // a real fault: let the error handler log it
+      results.push({ id, ok: false, error: { code: err.code, message: err.message, fields: err.fields } });
+    }
+  }
+  const posted = results.filter((r) => r.ok).length;
+  return { results, summary: { posted, failed: results.length - posted } };
+}
+
+/**
+ * L3 GET /parties/:id/open-invoices: the party's posted invoices in this branch that still have
+ * something to pay, oldest first. With excludeVoucherId (a receipt being edited), that receipt's
+ * own allocations count as unpaid, so the form can show and keep them.
+ */
+export async function openInvoices(ctx, partyId, { excludeVoucherId } = {}) {
+  const party = await Party.findOne({ _id: partyId, companyId: ctx.companyId }).select('type').lean();
+  if (!party) throw new AppError('NOT_FOUND', 404, 'Party not found');
+  const type = party.type === 'customer' ? 'SI' : 'PI';
+
+  const own = new Map();
+  if (excludeVoucherId) {
+    const receipt = await Voucher.findOne({ _id: excludeVoucherId, ...scope(ctx) })
+      .select('status allocations')
+      .lean();
+    // A draft's allocations were never applied, so there is nothing to add back.
+    if (receipt?.status === 'posted') {
+      for (const a of receipt.allocations) own.set(String(a.invoiceId), a.amountCents);
+    }
+  }
+
+  const rows = await Voucher.find({
+    ...scope(ctx),
+    partyId: oid(partyId),
+    type,
+    status: 'posted',
+    $or: [
+      { $expr: { $lt: ['$paidCents', '$totals.totalCents'] } },
+      { _id: { $in: [...own.keys()].map(oid) } },
+    ],
+  })
+    .sort({ date: 1, number: 1 })
+    .select('number date totals.totalCents paidCents currency')
+    .lean();
+
+  return {
+    data: rows.map((r) => {
+      const paidCents = r.paidCents - (own.get(String(r._id)) ?? 0);
+      return {
+        id: String(r._id),
+        number: r.number,
+        date: toDateString(r.date),
+        currency: r.currency,
+        total: fromCents(r.totals.totalCents),
+        paid: fromCents(paidCents),
+        outstanding: fromCents(r.totals.totalCents - paidCents),
+      };
+    }),
+  };
+}
+
 export async function nextNumber(ctx, type) {
   const fy = await activeYear(ctx.companyId);
   const next = await peekNumber({
@@ -901,11 +1124,21 @@ const SORTS = {
 
 export async function list(
   ctx,
-  { type, status, partyId, createdBy, from, to, q, sort = '-date', page, limit },
+  { type, status, paymentStatus: payment, partyId, createdBy, from, to, q, sort = '-date', page, limit },
 ) {
   const filter = { ...scope(ctx) };
   if (type) filter.type = type;
   if (status) filter.status = status;
+  if (payment) {
+    // Only posted invoices have a payment status; any other type matches nothing.
+    filter.type = !type ? { $in: ['SI', 'PI'] } : ['SI', 'PI'].includes(type) ? type : { $in: [] };
+    filter.status = status && status !== 'posted' ? { $in: [] } : 'posted';
+    filter.$expr = {
+      unpaid: { $lte: ['$paidCents', 0] },
+      partly_paid: { $and: [{ $gt: ['$paidCents', 0] }, { $lt: ['$paidCents', '$totals.totalCents'] }] },
+      paid: { $and: [{ $gt: ['$paidCents', 0] }, { $gte: ['$paidCents', '$totals.totalCents'] }] },
+    }[payment];
+  }
   if (partyId) filter.partyId = oid(partyId);
   if (createdBy) filter.createdBy = oid(createdBy);
   if (from || to) {
@@ -929,7 +1162,7 @@ export async function list(
       .sort(SORTS[sort])
       .skip((page - 1) * limit)
       .limit(limit)
-      .select('number date type partyId totals.totalCents status createdBy branchId')
+      .select('number date type partyId totals.totalCents paidCents status createdBy branchId')
       .lean(),
     Voucher.aggregate([
       { $match: filter },
@@ -954,6 +1187,7 @@ export async function list(
       party: lookup(names.party, v.partyId),
       amount: fromCents(v.totals?.totalCents),
       status: v.status,
+      paymentStatus: paymentStatus(v),
       createdBy: lookup(names.user, v.createdBy),
     })),
     page,

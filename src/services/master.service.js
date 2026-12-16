@@ -259,7 +259,11 @@ async function saveLockDate(ctx, id, { lockDate }, session) {
   return { id: fy._id, label: fy.label, before, after: fyDto(fy) };
 }
 
-const settingsDto = (s) => ({ totalRounding: s.totalRounding, creditLimitMode: s.creditLimitMode });
+const settingsDto = (s) => ({
+  totalRounding: s.totalRounding,
+  creditLimitMode: s.creditLimitMode,
+  makerChecker: Boolean(s.makerChecker),
+});
 
 export async function getSettings(ctx) {
   const company = await Company.findById(ctx.companyId).select('settings').lean();

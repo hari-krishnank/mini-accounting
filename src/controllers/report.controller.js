@@ -14,3 +14,5 @@ export const trialBalance = report(svc.trialBalance, svc.tables.trialBalance);
 export const dayBook = report(svc.dayBook, svc.tables.dayBook);
 export const profitLoss = report(svc.profitLoss, svc.tables.profitLoss);
 export const balanceSheet = report(svc.balanceSheet, svc.tables.balanceSheet);
+export const ageing = report(svc.ageing, svc.tables.ageing); // L3
+export const vat = report(svc.vat, svc.tables.vat); // L3

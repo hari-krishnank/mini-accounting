@@ -2,6 +2,16 @@
 
 The main prompts used to build this project, in order. Each has one line on why it was asked.
 
+## 18. L3 completion: multi-currency
+
+**Prompt:** "need complete the L3 points one by one.,can you start"
+**Why:** begin the bonus backlog in documented order, with the multi-currency party and voucher flow first; tests define the local-currency posting and FX audit data before implementation.
+
+## 19. L3 completion: maker–checker
+
+**Prompt:** "can complete the next"
+**Why:** add an opt-in company setting that prevents an author from posting their own voucher, and require the seeded `voucher.approve` permission for the independent checker.
+
 ## 1. Understand the assignment
 
 **Prompt:** "Understand the assignment" (with the brief .docx attached)
@@ -112,3 +122,21 @@ Native `<select>`s stay for keyboard use.
   - The roles grid, P&L, balance sheet and voucher lines are not lists, so they are not paged.
 
 **Note:** the voucher form's Enter, Insert and Esc keys were taught about the new controls. Checked with a 15-step browser script covering paging, keyboard use and saving a draft through the new controls. Both walk-throughs (27 + 35 steps) passed after their scripts were changed to use the new controls the way a person would. A unit test for the page numbers found AI-REVIEW #16, and the browser script found #17.
+
+## 18. Finish the L3 points
+
+**Prompt:** "can you complete the rest of the L3 points" (after "list me the pending points" and "how many points need to cover")
+**Why:** 6 of the 9 L3 points in the brief were still open. They were built in this order, tests first for the risky parts (money and allocations):
+- **Allocations:** one receipt or payment split across several invoices; `paymentStatus` Unpaid / Partly paid / Paid; `GET /parties/:id/open-invoices`; an allocation table with Auto-allocate in the form (T17 in `allocation.test.js`).
+- **Copy, bulk post, print:** `POST /vouchers/:id/copy`, `POST /vouchers/bulk-post` with per-id results, and an A4 print view (`copy-bulk.test.js`).
+- **Audit:** `GET /audit` with filters, paging and CSV/Excel export; logins, failed logins and logouts audited (`audit-report.test.js`).
+- **Reports:** party ageing and VAT, both made with the `/new-report` command below.
+- **Session expiry:** the app returns to the same page after signing in again, and restores an unsaved voucher form.
+- **Screen sizes:** checked at 1366 px and 768 px.
+
+**Note:** server 227 tests and client 36 tests pass. A scripted browser walk-through covered every flow above, including the expiry and form-restore path.
+
+## 19. `/new-report ageing "…"` and `/new-report vat "…"`
+
+**Prompt:** `/new-report ageing "Party ageing as of a date: outstanding per party in 0-30, 31-60, 61-90 and 90+ day buckets; customers or suppliers"`, then `/new-report vat "VAT report by month for a date range: output VAT, input VAT, taxable sales and purchases, net payable"`
+**Why:** the brief asks for a reusable prompt used at least twice. `.claude/commands/new-report.md` holds the report rules (server aggregation only, cents, scope, export table, Swagger, client page and menu), so both reports came out in the same shape. `.claude/commands/new-voucher-type.md` does the same for a new voucher type.

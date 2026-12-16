@@ -117,7 +117,8 @@ describe('every voucher action is logged', () => {
       .post('/api/v1/vouchers')
       .send(simpleSi(seed, { date: '2027-02-01' }));
     expect(res.status).toBe(422);
-    expect(await AuditLog.countDocuments()).toBe(0);
+    // Logins are audited too (L3), so count only voucher rows.
+    expect(await AuditLog.countDocuments({ entity: 'voucher' })).toBe(0);
   });
 });
 

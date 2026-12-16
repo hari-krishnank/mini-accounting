@@ -11,7 +11,15 @@ const partySchema = new mongoose.Schema(
     phone: { type: String, trim: true, default: '' },
     trn: { type: String, trim: true, default: '' }, // tax registration number
     creditLimitCents: { ...cents, default: 0, min: 0 }, // 0 = no limit
-    currency: { type: String, default: 'AED', uppercase: true }, // always AED for now; FX is L3
+    currency: {
+      type: String,
+      required: true,
+      default: 'AED',
+      uppercase: true,
+      trim: true,
+      minlength: 3,
+      maxlength: 3,
+    },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true },

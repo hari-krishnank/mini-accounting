@@ -256,9 +256,9 @@ describe('financial year lock date and settings', () => {
 
   it('admin reads and updates company settings', async () => {
     const get = await api('admin').get('/api/v1/settings');
-    expect(get.body).toEqual({ totalRounding: 'none', creditLimitMode: 'block' });
+    expect(get.body).toEqual({ totalRounding: 'none', creditLimitMode: 'block', makerChecker: false });
     const set = await api('admin').patch('/api/v1/settings').send({ totalRounding: '0.05' });
-    expect(set.body).toEqual({ totalRounding: '0.05', creditLimitMode: 'block' });
+    expect(set.body).toEqual({ totalRounding: '0.05', creditLimitMode: 'block', makerChecker: false });
     expect((await api('admin').patch('/api/v1/settings').send({ totalRounding: '0.10' })).status).toBe(400);
     expect((await api('accountant').patch('/api/v1/settings').send({ totalRounding: 'none' })).status).toBe(
       403,

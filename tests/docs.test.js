@@ -7,6 +7,7 @@ import { masterRoutes } from '../src/routes/master.routes.js';
 import { adminRoutes } from '../src/routes/admin.routes.js';
 import { voucherRoutes } from '../src/routes/voucher.routes.js';
 import { reportRoutes } from '../src/routes/report.routes.js';
+import { auditRoutes } from '../src/routes/audit.routes.js';
 
 // Same mount points as src/routes/index.js.
 const MOUNTS = [
@@ -14,6 +15,7 @@ const MOUNTS = [
   ['/me', meRoutes()],
   ['/vouchers', voucherRoutes()],
   ['/reports', reportRoutes()],
+  ['/audit', auditRoutes()],
   ['', masterRoutes()],
   ['', adminRoutes()],
 ];

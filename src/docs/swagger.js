@@ -270,6 +270,13 @@ const voucherFields = {
   partyId: { ...nullableId, description: 'Customer for SI/RV/CN, supplier for PI/PV/DN. Not used on JV.' },
   narration: { type: 'string', maxLength: 500 },
   reference: { type: 'string', maxLength: 100 },
+  exchangeRate: {
+    type: 'string',
+    pattern: '^\\d{1,9}(\\.\\d{1,6})?$',
+    example: '3.6725',
+    description:
+      'Required for a foreign party: local currency per one foreign unit. Currency is derived from the party.',
+  },
   lines: { type: 'array', maxItems: 200, items: ref('ItemLineInput'), description: 'SI, PI, CN, DN' },
   journalLines: { type: 'array', maxItems: 200, items: ref('JournalLineInput'), description: 'JV' },
   cashBankAccountId: { ...id, description: 'RV, PV: the Cash or Bank account' },
@@ -435,6 +442,7 @@ const schemas = {
       phone: { type: 'string', maxLength: 30 },
       trn: { type: 'string', maxLength: 30 },
       creditLimit: { ...money, description: '"0" means no limit' },
+      currency: { type: 'string', pattern: '^[A-Za-z]{3}$', example: 'USD' },
     },
   },
   PartyUpdate: {
@@ -447,6 +455,7 @@ const schemas = {
       phone: { type: 'string', maxLength: 30 },
       trn: { type: 'string', maxLength: 30 },
       creditLimit: money,
+      currency: { type: 'string', pattern: '^[A-Za-z]{3}$', example: 'USD' },
       isActive: { type: 'boolean' },
     },
   },
@@ -972,6 +981,7 @@ export const openApiDoc = {
       description: 'Totals are calculated on the server. Add `format=csv` or `format=xlsx` to download.',
     },
     { name: 'Admin', description: 'Users, roles and permissions, lock date and settings' },
+    { name: 'Audit', description: 'The audit report. Audit rows are read only: no API changes them.' },
   ],
   components: {
     securitySchemes: {
@@ -1111,6 +1121,36 @@ export const openApiDoc = {
       updateExample: { creditLimit: '30000.00', phone: '+971 4 123 4567' },
       extraQuery: [q('type', { type: 'string', enum: ['customer', 'supplier'] }, 'Customers or suppliers')],
     }),
+    '/parties/{id}/open-invoices': {
+      get: op({
+        tag: 'Masters',
+        summary: 'Open invoices of a party (L3)',
+        permission: 'voucher.view',
+        description:
+          'Posted invoices of this party in the current branch (SI for a customer, PI for a supplier) with something left to pay, oldest first. For the receipt / payment allocation table. With `excludeVoucherId` (the receipt being edited) that receipt’s own allocations count as unpaid.',
+        parameters: [param('Id'), q('excludeVoucherId', id, 'The receipt or payment being edited')],
+        responses: {
+          200: ok(
+            'Open invoices',
+            { type: 'object' },
+            {
+              data: [
+                {
+                  id: '6b218206f892d0b554bf771f',
+                  number: 'DXB-SI-2026-00001',
+                  date: '2026-03-15',
+                  currency: 'AED',
+                  total: '1566.83',
+                  paid: '1000.00',
+                  outstanding: '566.83',
+                },
+              ],
+            },
+          ),
+          404: res('NotFound'),
+        },
+      }),
+    },
     ...master({
       path: 'items',
       name: 'items',
@@ -1488,6 +1528,59 @@ export const openApiDoc = {
         },
       }),
     },
+    '/vouchers/{id}/copy': {
+      post: op({
+        tag: 'Vouchers',
+        summary: 'Copy as a new draft (L3)',
+        permission: 'voucher.create',
+        description:
+          'A new **draft** with the same header and lines, dated today, with no number and no allocations. `copiedFrom` points at the original. Audited as `voucher.copy`.',
+        parameters: [param('Id')],
+        responses: {
+          201: ok('The new draft', ref('Voucher')),
+          404: res('NotFound'),
+          422: res('BusinessRule'),
+        },
+      }),
+    },
+    '/vouchers/bulk-post': {
+      post: op({
+        tag: 'Vouchers',
+        summary: 'Post several drafts (L3)',
+        permission: 'voucher.post',
+        description:
+          'Posts each draft in **its own transaction**, with every check of POST /vouchers/{id}/post. One failure does not stop the others; a failed draft takes no number.',
+        requestBody: body(
+          {
+            type: 'object',
+            required: ['ids'],
+            properties: { ids: { type: 'array', minItems: 1, maxItems: 100, items: id } },
+          },
+          { ids: ['6b218206f892d0b554bf771f', '6b218206f892d0b554bf7720'] },
+        ),
+        responses: {
+          200: ok(
+            'One result per id',
+            { type: 'object' },
+            {
+              results: [
+                { id: '6b218206f892d0b554bf771f', ok: true, number: 'DXB-SI-2026-00005', warnings: [] },
+                {
+                  id: '6b218206f892d0b554bf7720',
+                  ok: false,
+                  error: {
+                    code: 'VALIDATION_ERROR',
+                    message: 'The voucher is not complete enough to post',
+                    fields: { lines: 'Add at least one line' },
+                  },
+                },
+              ],
+              summary: { posted: 1, failed: 1 },
+            },
+          ),
+        },
+      }),
+    },
     '/vouchers/{id}/cancel': {
       post: op({
         tag: 'Vouchers',
@@ -1664,6 +1757,136 @@ export const openApiDoc = {
           'Assets, liabilities and equity, including the current year’s profit. `balanced` and `difference` show whether assets = liabilities + equity.',
         parameters: [asOf, ...reportBase],
         responses: { 200: report('Balance sheet', ref('Report')) },
+      }),
+    },
+    '/reports/ageing': {
+      get: op({
+        tag: 'Reports',
+        summary: 'Party ageing (L3)',
+        permission: 'report.view',
+        description:
+          'Open invoices by age as of a date: 0–30, 31–60, 61–90 and 90+ days. Only allocations dated on or before `asOf` count as paid. `unallocated` = buckets − ledger balance (credit notes, unlinked receipts, journals), so `balance` always equals the party statement.',
+        parameters: [
+          q(
+            'type',
+            { type: 'string', enum: ['customer', 'supplier'], default: 'customer' },
+            'Customers (SI / RV) or suppliers (PI / PV)',
+          ),
+          asOf,
+          ...reportBase,
+        ],
+        responses: {
+          200: report('Party ageing', ref('Report'), {
+            type: 'customer',
+            asOf: '2026-06-30',
+            rows: [
+              {
+                party: { id: AL_NOOR, name: 'Al Noor Trading' },
+                days0to30: '1566.83',
+                days31to60: '50.00',
+                days61to90: '566.83',
+                over90: '1566.83',
+                unallocated: '304.99',
+                balance: '3445.50',
+              },
+            ],
+            totals: {
+              days0to30: '1566.83',
+              days31to60: '50.00',
+              days61to90: '566.83',
+              over90: '1566.83',
+              unallocated: '304.99',
+              balance: '3445.50',
+            },
+            allBranches: false,
+          }),
+        },
+      }),
+    },
+    '/reports/vat': {
+      get: op({
+        tag: 'Reports',
+        summary: 'VAT report (L3)',
+        permission: 'report.view',
+        description:
+          'Per month: taxable sales (SI − CN), output VAT (VAT Output Cr − Dr), taxable purchases (PI − DN), input VAT (VAT Input Dr − Cr) and net payable = output − input.',
+        parameters: [...dateRange, ...reportBase],
+        responses: {
+          200: report('VAT report', ref('Report'), {
+            from: '2026-03-01',
+            to: '2026-04-30',
+            months: [
+              {
+                month: '2026-03',
+                taxableSales: '1442.23',
+                outputVat: '69.61',
+                taxablePurchases: '5000.00',
+                inputVat: '250.00',
+                netPayable: '-180.39',
+              },
+            ],
+            totals: {
+              taxableSales: '1442.23',
+              outputVat: '69.61',
+              taxablePurchases: '5000.00',
+              inputVat: '250.00',
+              netPayable: '-180.39',
+            },
+            allBranches: false,
+          }),
+        },
+      }),
+    },
+
+    // ---------------------------------------------------------- audit
+    '/audit': {
+      get: op({
+        tag: 'Audit',
+        summary: 'Audit report (L3)',
+        permission: 'audit.view',
+        description:
+          'Rows of the current branch plus company-wide rows (masters, admin, logins, failed logins and logouts), newest first, with server paging. `format=csv|xlsx` downloads every matching row (up to 10,000).',
+        parameters: [
+          q('userId', id, 'Only this user'),
+          q('action', { type: 'string' }, 'e.g. voucher.cancel, auth.login_failed'),
+          q('entity', { type: 'string' }, 'e.g. voucher, party, auth'),
+          ...dateRange,
+          q('q', { type: 'string', maxLength: 100 }, 'Search the record, reason, user, action or IP'),
+          ...pageParams(100, 50),
+          q(
+            'format',
+            { type: 'string', enum: ['json', 'csv', 'xlsx'], default: 'json' },
+            '`csv` or `xlsx` downloads the report',
+          ),
+        ],
+        responses: {
+          200: report(
+            'Audit rows',
+            { type: 'object' },
+            {
+              data: [
+                {
+                  id: '6b218206f892d0b554bf772d',
+                  at: '2026-12-15T18:08:06.474Z',
+                  action: 'auth.login_failed',
+                  entity: 'auth',
+                  entityId: '6b2181f7f892d0b554bf7520',
+                  entityLabel: 'viewer@demo.test',
+                  user: { id: '6b2181f7f892d0b554bf7520', name: 'Viewer' },
+                  branch: null,
+                  ip: '203.0.113.7',
+                  userAgent: 'Mozilla/5.0',
+                  reason: 'Wrong password',
+                  diff: [],
+                },
+              ],
+              page: 1,
+              limit: 50,
+              total: 1,
+              truncated: false,
+            },
+          ),
+        },
       }),
     },
   },

@@ -16,6 +16,8 @@ export function reportRoutes() {
   r.get('/day-book', validate({ query: v.dayBookQuery }), h(c.dayBook));
   r.get('/profit-loss', validate({ query: v.profitLossQuery }), h(c.profitLoss));
   r.get('/balance-sheet', validate({ query: v.balanceSheetQuery }), h(c.balanceSheet));
+  r.get('/ageing', validate({ query: v.ageingQuery }), h(c.ageing)); // L3
+  r.get('/vat', validate({ query: v.vatQuery }), h(c.vat)); // L3
 
   return r;
 }

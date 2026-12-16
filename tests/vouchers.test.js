@@ -227,6 +227,7 @@ describe('GET /vouchers (console list)', () => {
       party: { id: expect.any(String), name: 'Gulf Star LLC' },
       amount: '50.00',
       status: 'draft',
+      paymentStatus: null, // SI / PI once posted: unpaid, partly_paid or paid (L3)
       createdBy: { id: expect.any(String), name: 'Clerk' },
     });
   });

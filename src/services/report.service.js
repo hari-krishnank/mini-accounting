@@ -1,7 +1,8 @@
 // Reports (SPEC.md §13). Read only LedgerEntry rows (reversals included, so a cancelled voucher
 // nets to zero), and every total comes from the aggregation pipeline, never from a page of rows.
 import mongoose from 'mongoose';
-import { LedgerEntry, Account, Party, Branch, FinancialYear } from '../models/index.js';
+import { LedgerEntry, Account, Party, Branch, FinancialYear, Voucher } from '../models/index.js';
+import { CONTROL_ACCOUNT_KEY } from '../constants/systemAccounts.js';
 import { AppError } from '../utils/AppError.js';
 import { toDateString, fromDateString } from '../utils/dates.js';
 import { fromCents } from './money.js';
@@ -555,6 +556,233 @@ export async function balanceSheet(ctx, q) {
   );
 }
 
+// ── 13.7 Party ageing (L3) ──────────────────────────────────────────────────────
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const AGE_BUCKETS = ['days0to30', 'days31to60', 'days61to90', 'over90'];
+const AGEING_TYPES = {
+  customer: { invoice: 'SI', settlement: 'RV', sign: 1 }, // a customer owes us: Dr − Cr
+  supplier: { invoice: 'PI', settlement: 'PV', sign: -1 }, // we owe a supplier: Cr − Dr
+};
+
+async function systemAccountId(companyId, systemKey) {
+  const a = await Account.findOne({ companyId, systemKey }).select('_id').lean();
+  return a._id;
+}
+
+/**
+ * Open invoices as of asOf, by age. "Paid" counts only allocations on receipts dated on or before
+ * asOf, so an old as-of date shows the invoice as it was then. The balance is the party's ledger
+ * on the control account; unallocated = Σbuckets − balance (credit notes, receipts not linked to
+ * an invoice, journals), so the report always ties to the party statement.
+ */
+async function ageingFor(match, type, asOf, controlId) {
+  const t = AGEING_TYPES[type];
+  const [buckets, balances] = await Promise.all([
+    Voucher.aggregate([
+      { $match: { ...match, type: t.invoice, status: 'posted', date: { $lte: asOf } } },
+      {
+        $lookup: {
+          from: 'vouchers',
+          localField: '_id',
+          foreignField: 'allocations.invoiceId',
+          let: { invoiceId: '$_id' },
+          pipeline: [
+            { $match: { type: t.settlement, status: 'posted', date: { $lte: asOf } } },
+            {
+              $project: {
+                cents: {
+                  $sum: {
+                    $map: {
+                      input: {
+                        $filter: {
+                          input: '$allocations',
+                          cond: { $eq: ['$$this.invoiceId', '$$invoiceId'] },
+                        },
+                      },
+                      in: '$$this.amountCents',
+                    },
+                  },
+                },
+              },
+            },
+          ],
+          as: 'settled',
+        },
+      },
+      {
+        $project: {
+          partyId: 1,
+          outstanding: { $subtract: ['$totals.totalCents', { $sum: '$settled.cents' }] },
+          days: { $floor: { $divide: [{ $subtract: [asOf, '$date'] }, DAY_MS] } },
+        },
+      },
+      { $match: { outstanding: { $gt: 0 } } },
+      {
+        $group: {
+          _id: '$partyId',
+          days0to30: { $sum: { $cond: [{ $lte: ['$days', 30] }, '$outstanding', 0] } },
+          days31to60: {
+            $sum: { $cond: [{ $and: [{ $gt: ['$days', 30] }, { $lte: ['$days', 60] }] }, '$outstanding', 0] },
+          },
+          days61to90: {
+            $sum: { $cond: [{ $and: [{ $gt: ['$days', 60] }, { $lte: ['$days', 90] }] }, '$outstanding', 0] },
+          },
+          over90: { $sum: { $cond: [{ $gt: ['$days', 90] }, '$outstanding', 0] } },
+        },
+      },
+    ]),
+    LedgerEntry.aggregate([
+      { $match: { ...match, accountId: controlId, partyId: { $ne: null }, date: { $lte: asOf } } },
+      { $group: { _id: '$partyId', balance: { $sum: { $multiply: [DR_MINUS_CR, t.sign] } } } },
+    ]),
+  ]);
+
+  const byParty = new Map();
+  const entry = (id) => {
+    const key = String(id);
+    if (!byParty.has(key)) {
+      byParty.set(key, { partyId: id, days0to30: 0, days31to60: 0, days61to90: 0, over90: 0, balance: 0 });
+    }
+    return byParty.get(key);
+  };
+  for (const b of buckets) Object.assign(entry(b._id), Object.fromEntries(AGE_BUCKETS.map((k) => [k, b[k]])));
+  for (const b of balances) entry(b._id).balance = b.balance;
+
+  const list = [...byParty.values()]
+    .map((p) => ({ ...p, unallocated: AGE_BUCKETS.reduce((sum, k) => sum + p[k], 0) - p.balance }))
+    .filter((p) => p.balance !== 0 || AGE_BUCKETS.some((k) => p[k] !== 0));
+  const parties = await Party.find({ _id: { $in: list.map((p) => p.partyId) } })
+    .select('name')
+    .lean();
+  const nameById = new Map(parties.map((p) => [String(p._id), p.name]));
+
+  const KEYS = [...AGE_BUCKETS, 'unallocated', 'balance'];
+  const money = (p) => Object.fromEntries(KEYS.map((k) => [k, fromCents(p[k])]));
+  // Integer cents per party from the pipelines above, added up across parties.
+  const totals = Object.fromEntries(KEYS.map((k) => [k, list.reduce((sum, p) => sum + p[k], 0)]));
+  return {
+    rows: list
+      .map((p) => ({
+        party: { id: String(p.partyId), name: nameById.get(String(p.partyId)) ?? '' },
+        ...money(p),
+      }))
+      .sort((a, b) => a.party.name.localeCompare(b.party.name)),
+    totals: money(totals),
+  };
+}
+
+export async function ageing(ctx, q) {
+  const scope = await resolveScope(ctx, q);
+  const asOfStr = q.asOf ?? todayString();
+  const asOf = fromDateString(asOfStr);
+  const controlId = await systemAccountId(scope.match.companyId, CONTROL_ACCOUNT_KEY[q.type]);
+  const report = await ageingFor(scope.match, q.type, asOf, controlId);
+  return addBranches(
+    scope,
+    { type: q.type, asOf: asOfStr, ...report },
+    (match) => ageingFor(match, q.type, asOf, controlId),
+    (a) => ({ totals: a.totals }),
+  );
+}
+
+// ── 13.8 VAT report (L3) ────────────────────────────────────────────────────────
+
+const VAT_KEYS = ['taxableSales', 'outputVat', 'taxablePurchases', 'inputVat', 'netPayable'];
+const MONTH = { $dateToString: { format: '%Y-%m', date: '$date' } };
+
+/**
+ * Output VAT = Cr − Dr on VAT Output; input VAT = Dr − Cr on VAT Input (from the ledger, so credit
+ * and debit notes and journals reduce them). Taxable sales = Σnet SI − CN and taxable purchases =
+ * Σnet PI − DN (from posted vouchers; a cancelled one has status cancelled and nets to zero in the ledger).
+ */
+async function vatFor(match, from, to, outputId, inputId) {
+  const date = { $gte: from, $lte: to };
+  const [vat, nets] = await Promise.all([
+    LedgerEntry.aggregate([
+      { $match: { ...match, accountId: { $in: [outputId, inputId] }, date } },
+      {
+        $group: {
+          _id: MONTH,
+          outputVat: {
+            $sum: {
+              $cond: [{ $eq: ['$accountId', outputId] }, { $subtract: ['$creditCents', '$debitCents'] }, 0],
+            },
+          },
+          inputVat: { $sum: { $cond: [{ $eq: ['$accountId', inputId] }, DR_MINUS_CR, 0] } },
+        },
+      },
+    ]),
+    Voucher.aggregate([
+      { $match: { ...match, type: { $in: ['SI', 'CN', 'PI', 'DN'] }, status: 'posted', date } },
+      {
+        $group: {
+          _id: MONTH,
+          taxableSales: {
+            $sum: {
+              $switch: {
+                branches: [
+                  { case: { $eq: ['$type', 'SI'] }, then: '$totals.netCents' },
+                  { case: { $eq: ['$type', 'CN'] }, then: { $multiply: ['$totals.netCents', -1] } },
+                ],
+                default: 0,
+              },
+            },
+          },
+          taxablePurchases: {
+            $sum: {
+              $switch: {
+                branches: [
+                  { case: { $eq: ['$type', 'PI'] }, then: '$totals.netCents' },
+                  { case: { $eq: ['$type', 'DN'] }, then: { $multiply: ['$totals.netCents', -1] } },
+                ],
+                default: 0,
+              },
+            },
+          },
+        },
+      },
+    ]),
+  ]);
+
+  const byMonth = new Map();
+  const month = (m) => {
+    if (!byMonth.has(m))
+      byMonth.set(m, { month: m, taxableSales: 0, outputVat: 0, taxablePurchases: 0, inputVat: 0 });
+    return byMonth.get(m);
+  };
+  for (const r of vat) Object.assign(month(r._id), { outputVat: r.outputVat, inputVat: r.inputVat });
+  for (const r of nets)
+    Object.assign(month(r._id), { taxableSales: r.taxableSales, taxablePurchases: r.taxablePurchases });
+
+  const list = [...byMonth.values()]
+    .map((m) => ({ ...m, netPayable: m.outputVat - m.inputVat }))
+    .sort((a, b) => a.month.localeCompare(b.month));
+  const money = (m) => Object.fromEntries(VAT_KEYS.map((k) => [k, fromCents(m[k])]));
+  // Integer cents per month from the pipelines above, added up across months.
+  const totals = Object.fromEntries(VAT_KEYS.map((k) => [k, list.reduce((sum, m) => sum + m[k], 0)]));
+  return { months: list.map((m) => ({ month: m.month, ...money(m) })), totals: money(totals) };
+}
+
+export async function vat(ctx, q) {
+  const scope = await resolveScope(ctx, q);
+  const fromStr = q.from ?? toDateString(scope.fy.startDate);
+  const toStr = q.to ?? todayString();
+  const from = fromDateString(fromStr);
+  const to = fromDateString(toStr);
+  const [outputId, inputId] = await Promise.all([
+    systemAccountId(scope.match.companyId, 'VAT_OUTPUT'),
+    systemAccountId(scope.match.companyId, 'VAT_INPUT'),
+  ]);
+  const report = await vatFor(scope.match, from, to, outputId, inputId);
+  return addBranches(
+    scope,
+    { from: fromStr, to: toStr, ...report },
+    (match) => vatFor(match, from, to, outputId, inputId),
+    (r) => ({ totals: r.totals }),
+  );
+}
+
 // ── Tables for CSV / XLSX export (the combined view) ───────────────────────────
 
 const money = (header) => ({ header, type: 'money', width: 15 });
@@ -667,6 +895,69 @@ export const tables = {
       ['Equity', '', 'Total equity', bs.equity.total],
       ['', '', 'Total liabilities and equity', bs.totalLiabilitiesAndEquity],
       ['', '', 'Difference (must be 0)', bs.difference],
+    ],
+  }),
+  ageing: (a) => ({
+    filename: `ageing-${a.type}s-${a.asOf}`,
+    title: `${a.type === 'customer' ? 'Customer' : 'Supplier'} ageing as of ${a.asOf}`,
+    columns: [
+      text('Party', 30),
+      money('0-30 days'),
+      money('31-60 days'),
+      money('61-90 days'),
+      money('90+ days'),
+      money('Unallocated credits'),
+      money('Balance'),
+    ],
+    rows: [
+      ...a.rows.map((r) => [
+        r.party.name,
+        r.days0to30,
+        r.days31to60,
+        r.days61to90,
+        r.over90,
+        r.unallocated,
+        r.balance,
+      ]),
+      [
+        'Total',
+        a.totals.days0to30,
+        a.totals.days31to60,
+        a.totals.days61to90,
+        a.totals.over90,
+        a.totals.unallocated,
+        a.totals.balance,
+      ],
+    ],
+  }),
+  vat: (v) => ({
+    filename: `vat-${v.from}-to-${v.to}`,
+    title: `VAT report, ${v.from} to ${v.to}`,
+    columns: [
+      text('Month', 10),
+      money('Taxable sales'),
+      money('Output VAT'),
+      money('Taxable purchases'),
+      money('Input VAT'),
+      money('Net payable'),
+    ],
+    rows: [
+      ...v.months.map((m) => [
+        m.month,
+        m.taxableSales,
+        m.outputVat,
+        m.taxablePurchases,
+        m.inputVat,
+        m.netPayable,
+      ]),
+      [
+        'Total',
+        v.totals.taxableSales,
+        v.totals.outputVat,
+        v.totals.taxablePurchases,
+        v.totals.inputVat,
+        v.totals.netPayable,
+      ],
     ],
   }),
 };

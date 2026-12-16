@@ -8,10 +8,12 @@ This is the single source of truth for building the app. It is written for an AI
 
 ---
 
-## Scope of this build: L1 + L2 only
+## Scope of this build: L1 + L2, then L3
+
+> **Update:** L1 and L2 were built first, as described below. All L3 items have since been built too; their markers now read **[L3 · built]** and §20 records where each one lives. Where an L3 item's text below still says "for now" or "skip", that described the L2 stage; the L3 behaviour in §20 and the README is what the code does.
 
 **Build now:** every L1 (must) and L2 (expected) requirement from the brief.
-**Do not build now:** L3 (bonus). Every L3 item in this spec is marked **[L3 · deferred]** and listed in §20. The agent must skip those items, but must not design anything that would block adding them later (for example, keep `allocations` as an array).
+**Do not build now:** L3 (bonus). Every L3 item in this spec is marked **[L3 · built]** and listed in §20. The agent must skip those items, but must not design anything that would block adding them later (for example, keep `allocations` as an array).
 
 ### Requirement map: brief → spec
 
@@ -164,7 +166,7 @@ cd client && npm ci && npm run dev
 ```
 /docker-compose.yml
 /README.md  /PLAN.md  /SPEC.md  /PROMPTS.md  /AI-REVIEW.md  /AGENTS.md (or CLAUDE.md)
-/.claude/commands/   [L3 · deferred] new-voucher-type.md, new-report.md
+/.claude/commands/   [L3 · built] new-voucher-type.md, new-report.md
 /docs/postman_collection.json
 /server
   package.json  .env.example  vitest.config.js
@@ -220,7 +222,7 @@ Request path on the server: `route → auth → tenant → permit(perm) → vali
 | API in and out | **Decimal strings** with up to 2 dp, e.g. `"1566.83"`. Never JSON numbers for money |
 | Quantity | Decimal string, up to 3 dp, `> 0` |
 | Percent (discount, VAT) | Decimal string, up to 2 dp, `0 ≤ x ≤ 100` |
-| Exchange rate **[L3 · deferred]** | Decimal string, up to 6 dp, `> 0` = local currency per 1 foreign unit |
+| Exchange rate **[L3 · built]** | Decimal string, up to 6 dp, `> 0` = local currency per 1 foreign unit |
 | UI display | `1,234,567.89` (en-US grouping, always 2 dp) |
 
 ### 4.2 `services/money.js` (server) and `lib/money.ts` (client): the same functions
@@ -273,7 +275,7 @@ Item A VAT = 59.6125 → 59.61. Item B VAT = 14.9985 → 15.00 (half-up at the c
 - `roundOffCents > 0` → **Cr** Round Off for SI/DN and **Dr** Round Off for PI/CN; `< 0` the opposite side. (Rule: Round Off goes on whichever side makes the voucher balance.)
 - Any other imbalance → `422 UNBALANCED`. Never "fix" an imbalance with Round Off.
 
-### 4.5 Multi-currency **[L3 · deferred]**
+### 4.5 Multi-currency **[L3 · built]**
 
 Skip this section for now. Every party and voucher is in the base currency `AED`; keep the `currency` field with its default so the feature can be added later.
 
@@ -291,7 +293,7 @@ Every model has `timestamps: true`. Every branch-scoped model has `companyId` an
 
 ```js
 Company      { name, code, baseCurrency: 'AED', settings: { totalRounding: 'none', creditLimitMode: 'block' } }
-             // settings.makerChecker [L3 · deferred]: do not add now
+             // settings.makerChecker [L3 · built]: do not add now
 
 Branch       { companyId, code /^[A-Z]{3}$/, name, isActive }
 
@@ -324,13 +326,13 @@ Voucher {
   date: Date,                      // date only, stored as UTC midnight
   status: 'draft'|'posted'|'cancelled',
   partyId: ObjectId|null,          // required for all types except JV
-  currency, exchangeRate,          // [L3 · deferred] keep with defaults 'AED' / '1'; not editable now
+  currency, exchangeRate,          // [L3 · built] keep with defaults 'AED' / '1'; not editable now
   narration,
   reference,                       // free text, e.g. supplier invoice no.
   // item vouchers SI/PI/CN/DN
   lines: [{ itemId, description, qty, rateCents, discountPct, vatPct,
             amountCents, discountCents, netCents, vatCents, totalCents,
-            /* fx: {...} [L3 · deferred] */ }],
+            /* fx: {...} [L3 · built] */ }],
   againstInvoiceId,                // optional for CN/DN (informational)
   // RV/PV
   cashBankAccountId, amountCents, discountAllowedCents,  // discountAllowed: RV only
@@ -340,7 +342,7 @@ Voucher {
   totals: { amountCents, discountCents, netCents, vatCents, roundOffCents, totalCents },
   // invoices only (SI/PI): kept in step inside the transaction
   paidCents: 0,                    // L2: needed for the linked-receipt rule
-  /* paymentStatus: 'unpaid'|'partly_paid'|'paid'  [L3 · deferred] */
+  /* paymentStatus: 'unpaid'|'partly_paid'|'paid'  [L3 · built] */
   version: 1,
   createdBy, updatedBy, postedBy, postedAt, cancelledBy, cancelledAt, cancelReason,
   copiedFrom
@@ -350,7 +352,7 @@ LedgerEntry {
   companyId, branchId, fyId, voucherId, voucherType, voucherNo, date,
   accountId, partyId|null, debitCents, creditCents,   // exactly one of them > 0
   narration, isReversal: Boolean, reversalOf: ObjectId|null,
-  /* fxCurrency, fxAmountCents, fxRate  [L3 · deferred] */
+  /* fxCurrency, fxAmountCents, fxRate  [L3 · built] */
   seq: Number                                          // order inside the voucher (0..n)
 }
 
@@ -483,7 +485,7 @@ The server ignores any `amountCents`, `netCents`, `vatCents`, `totalCents`, `tot
 - `POST /auth/login {email, password}` → `200 { accessToken, user: { id, name, email }, branches: [{ id, code, name, role }] }` and sets the refresh cookie.
   - The cookie is `rt`, `httpOnly`, `sameSite: 'lax'` locally (`'none'` + `secure` in production), `path: '/api/v1/auth'`, maxAge = REFRESH_TTL.
   - Wrong email or password → `401 INVALID_CREDENTIALS`, with the same message for both. Rate limit: 10 requests / 15 min / IP.
-  - **[L3 · deferred]** Logging logins and failed logins to the audit log. Skip for now.
+  - **[L3 · built]** Logging logins and failed logins to the audit log. Skip for now.
 - Access JWT payload: `{ sub: userId, cid: companyId }`, expires `ACCESS_TTL`. No roles in the token (roles can change).
 - `POST /auth/refresh` (cookie) → new access token + **rotated** refresh token. The old one gets `revokedAt` and `replacedBy`. If a revoked token is used again (reuse) → revoke the whole `family` → 401.
 - `POST /auth/logout` → revoke the current refresh token, clear the cookie, audit `auth.logout`.
@@ -507,7 +509,7 @@ admin.users  admin.roles  admin.period  admin.settings
 | Viewer | master.view, voucher.view, report.view |
 
 - `voucher.delete` for a Clerk means **own drafts only**: the service checks `voucher.createdBy === user` unless the user also has `voucher.edit`.
-- `voucher.approve` and maker–checker (nobody posts their own voucher, `403 SELF_APPROVAL`) are **[L3 · deferred]**. Seed the permission so the roles grid shows it, but do not enforce it. For now, anyone with `voucher.post` can post any voucher, including their own, and can create a voucher directly as posted.
+- `voucher.approve` and maker–checker (nobody posts their own voucher, `403 SELF_APPROVAL`) are **[L3 · built]**. Seed the permission so the roles grid shows it, but do not enforce it. For now, anyone with `voucher.post` can post any voucher, including their own, and can create a voucher directly as posted.
 
 ### 8.3 `middleware/tenant.js`
 
@@ -680,7 +682,7 @@ Body: `{ type, date, partyId, narration, reference, lines|journalLines|{cashBank
 
 - `voucher.delete`. Draft only → else `409 INVALID_STATE`. Clerk: own drafts only (§8.2). Hard delete + audit `voucher.delete` with `before` = full DTO, `after: null`.
 
-### 10.7 Copy, bulk post, print **[L3 · deferred]**
+### 10.7 Copy, bulk post, print **[L3 · built]**
 
 Skip this section for now.
 
@@ -716,7 +718,7 @@ Dates in the API are `YYYY-MM-DD` strings. Store as `Date` at UTC midnight. Neve
 
 ---
 
-## 11. Receipt ↔ invoice link (L2), multi-invoice allocation **[L3 · deferred]**
+## 11. Receipt ↔ invoice link (L2), multi-invoice allocation **[L3 · built]**
 
 **L2 (build now):** a receipt (RV) or payment (PV) can be linked to **one** invoice. This is needed for the L2 rule "an invoice with a linked receipt cannot be cancelled until the receipt is unlinked". Store it in the `allocations` array with **at most 1 entry** (validator: `.max(1)`), so L3 can lift the limit without a schema change.
 
@@ -736,8 +738,8 @@ const r = await Voucher.updateOne(
 if (r.modifiedCount !== 1) throw new AppError('OVER_ALLOCATED', 422, …);
 ```
 
-- **[L3 · deferred]** `paymentStatus` (`unpaid` / `partly_paid` / `paid`).
-- **[L3 · deferred]** `GET /parties/:id/open-invoices`. For L2 the receipt form uses a plain invoice picker: `GET /vouchers?type=SI&status=posted&partyId=…`.
+- **[L3 · built]** `paymentStatus` (`unpaid` / `partly_paid` / `paid`).
+- **[L3 · built]** `GET /parties/:id/open-invoices`. For L2 the receipt form uses a plain invoice picker: `GET /vouchers?type=SI&status=posted&partyId=…`.
 - Unlinking = editing the receipt to remove the allocation, or cancelling the receipt. After that the invoice can be cancelled.
 
 ---
@@ -752,7 +754,7 @@ log({ ctx, action, entity, entityId, entityLabel, before = null, after = null, r
 - Always written in the same session as the change.
 - Actions: `voucher.create`, `voucher.update`, `voucher.post`, `voucher.cancel`, `voucher.delete`, `master.create`, `master.update`, `role.update`, `user.create`, `user.update`, `period.update`, `settings.update`.
 - `GET /vouchers/:id/history` (`audit.view`) → audit rows for that voucher, newest first, with `diff`.
-- **[L3 · deferred]** `GET /audit` audit report: filters `userId, action, entity, from, to, q`, server pagination, `format=csv|xlsx`.
+- **[L3 · built]** `GET /audit` audit report: filters `userId, action, entity, from, to, q`, server pagination, `format=csv|xlsx`.
 
 ---
 
@@ -797,13 +799,13 @@ Ledger rows in the range grouped by voucher (`$group` by voucherId with `$push` 
 
 Adds `byBranch: [{ branch: { id, code }, …same totals }]` and a `combined` total.
 
-### 13.7 Party ageing **[L3 · deferred]** — `GET /reports/ageing?type=customer|supplier&asOf`
+### 13.7 Party ageing **[L3 · built]** — `GET /reports/ageing?type=customer|supplier&asOf`
 
 - Per party, open invoices (SI or PI, posted, `paidCents < total`, `date ≤ asOf`): `outstanding = total − paidCents`.
 - `days = $dateDiff(invoice.date → asOf, 'day')`; buckets `0–30`, `31–60`, `61–90`, `90+`.
 - Plus `unallocated` = posted RV/PV amount − its allocations, and CN/DN totals, shown as a credit column. `net = Σbuckets − unallocated`.
 
-### 13.8 VAT report **[L3 · deferred]** — `GET /reports/vat?from&to`
+### 13.8 VAT report **[L3 · built]** — `GET /reports/vat?from&to`
 
 - Output VAT = credit − debit on VAT_OUTPUT (CN reduces it). Input VAT = debit − credit on VAT_INPUT (DN reduces it).
 - Group by month. `netPayable = output − input`.
@@ -825,7 +827,7 @@ Base `/api/v1`. JSON. Every branch-scoped route needs the `X-Branch-Id` header. 
 | GET | /branches | master.view | |
 | GET/POST | /accounts, PATCH /accounts/:id | master.view / master.manage | system accounts: name only |
 | GET/POST | /parties, PATCH /parties/:id | master.view / master.manage | `?type=&q=` |
-| GET | /parties/:id/open-invoices | voucher.view | **[L3 · deferred]** |
+| GET | /parties/:id/open-invoices | voucher.view | **[L3 · built]** |
 | GET/POST | /items, PATCH /items/:id | master.view / master.manage | |
 | GET/POST | /taxes, PATCH /taxes/:id | master.view / master.manage | |
 | GET | /financial-years | master.view | |
@@ -840,17 +842,17 @@ Base `/api/v1`. JSON. Every branch-scoped route needs the `X-Branch-Id` header. 
 | POST | /vouchers/:id/post | voucher.post | |
 | POST | /vouchers/:id/cancel | voucher.cancel | `{ reason }` |
 | DELETE | /vouchers/:id | voucher.delete | drafts only |
-| POST | /vouchers/:id/copy | voucher.create | **[L3 · deferred]** |
-| POST | /vouchers/bulk-post | voucher.post | **[L3 · deferred]** |
+| POST | /vouchers/:id/copy | voucher.create | **[L3 · built]** |
+| POST | /vouchers/bulk-post | voucher.post | **[L3 · built]** |
 | GET | /vouchers/:id/history | audit.view | |
 | GET | /reports/statement | report.view | |
 | GET | /reports/trial-balance | report.view | `allBranches` needs report.allBranches |
 | GET | /reports/day-book | report.view | |
 | GET | /reports/profit-loss | report.view | |
 | GET | /reports/balance-sheet | report.view | |
-| GET | /reports/ageing | report.view | **[L3 · deferred]** |
-| GET | /reports/vat | report.view | **[L3 · deferred]** |
-| GET | /audit | audit.view | **[L3 · deferred]** |
+| GET | /reports/ageing | report.view | **[L3 · built]** |
+| GET | /reports/vat | report.view | **[L3 · built]** |
+| GET | /audit | audit.view | **[L3 · built]** |
 | GET/POST | /users, PATCH /users/:id | admin.users | branchRoles editing |
 | GET | /roles | admin.roles | |
 | GET | /permissions | admin.roles | master list grouped by module |
@@ -889,12 +891,12 @@ Zod → `VALIDATION_ERROR` with `fields` keyed by `issue.path.join('.')`. Mongo 
 /vouchers/new/:type       form              voucher.create
 /vouchers/:id             view (+History)   voucher.view
 /vouchers/:id/edit        form              voucher.create (draft) | voucher.edit (posted)
-/vouchers/:id/print       print view        [L3 · deferred]
+/vouchers/:id/print       print view        [L3 · built]
 /masters/accounts|parties|items|taxes        master.view
 /reports/statement|trial-balance|day-book|profit-loss|balance-sheet   report.view
-/reports/ageing|vat       [L3 · deferred]
+/reports/ageing|vat       [L3 · built]
 /admin/users|roles|period|settings           admin.*
-/audit                    [L3 · deferred] (the per-voucher History tab is L2 and is built now)
+/audit                    [L3 · built] (the per-voucher History tab is L2 and is built now)
 ```
 
 A route without permission shows a 403 page; the menu item is hidden. Both use `usePermission`.
@@ -903,7 +905,7 @@ A route without permission shows a 403 page; the menu item is hidden. Both use `
 
 - The access token lives in memory (Zustand), **not** localStorage. On app load call `/auth/refresh` to get one (the cookie survives reloads).
 - The axios interceptor adds `Authorization` and `X-Branch-Id`. On `401 TOKEN_EXPIRED`: one refresh call shared by all waiting requests, then retry once.
-- **[L3 · deferred]** **If the refresh fails:** for now just go to `/login`. Later: save `location.pathname + search` to `sessionStorage.returnTo` → go to `/login` → after login go to `returnTo`. An unsaved form draft for the current voucher is kept in `sessionStorage` (`draft:<type>`) and restored.
+- **[L3 · built]** **If the refresh fails:** for now just go to `/login`. Later: save `location.pathname + search` to `sessionStorage.returnTo` → go to `/login` → after login go to `returnTo`. An unsaved form draft for the current voucher is kept in `sessionStorage` (`draft:<type>`) and restored.
 - The selected branch is saved in localStorage (`branchId`). On switching branch: clear the React Query cache, refetch `/me` permissions, rebuild the menu, and go to `/vouchers` if the current page isn't allowed in the new branch.
 
 ### 15.3 Layout
@@ -922,8 +924,8 @@ A route without permission shows a 403 page; the menu item is hidden. Both use `
 - **No double save:** disable the buttons while the mutation is pending, and also guard with a `useRef` flag (covers Ctrl+S pressed twice quickly).
 - **Errors:** map the server `error.fields` → `setError(path)`; show the message under the field. A general message in a banner.
 - Journal: show the live "Difference: 0.00" in red when not zero; Save disabled until it is 0.
-- Receipt/payment (L2): after the party is chosen, an optional "Against invoice" picker lists that party's posted invoices (one only). **[L3 · deferred]** multi-invoice allocation table and auto-allocate.
-- **[L3 · deferred]** Foreign party currency and exchange rate.
+- Receipt/payment (L2): after the party is chosen, an optional "Against invoice" picker lists that party's posted invoices (one only). **[L3 · built]** multi-invoice allocation table and auto-allocate.
+- **[L3 · built]** Foreign party currency and exchange rate.
 
 ### 15.5 AmountInput (L2)
 
@@ -947,12 +949,12 @@ A route without permission shows a 403 page; the menu item is hidden. Both use `
 - Filters: type, status, party, date from/to, search (number, party, narration). All in the URL query string (`useUrlState`), so reload and back keep them.
 - Search debounced **300 ms**. Server pagination with page-size select.
 - Loading skeleton, empty state ("No vouchers match these filters" + a clear-filters button), error state with Retry.
-- **[L3 · deferred]** Row checkbox + "Post selected" bulk post.
+- **[L3 · built]** Row checkbox + "Post selected" bulk post.
 
 ### 15.8 Voucher view
 
 - Header, lines, totals, **ledger rows** (Account, Party, Dr, Cr), status, version, the linked invoice or receipt.
-- Buttons by permission and status: Edit, Post, Cancel (dialog with a required reason), Delete (draft). **[L3 · deferred]** Copy, Print.
+- Buttons by permission and status: Edit, Post, Cancel (dialog with a required reason), Delete (draft). **[L3 · built]** Copy, Print.
 - **History tab:** the audit rows; each shows who/when/action/IP and a table of `path: old → new`, with amounts formatted.
 
 ### 15.9 Reports UI
@@ -968,7 +970,7 @@ A route without permission shows a 403 page; the menu item is hidden. Both use `
 - Period: the FY and its lock date.
 - Settings: total rounding, credit-limit mode.
 
-### 15.11 Responsive **[L3 · deferred]**
+### 15.11 Responsive **[L3 · built]**
 
 Not required now; keep the layout from breaking, nothing more.
 
@@ -998,9 +1000,9 @@ Test at **1366×768** and **768×1024**. At 768 the side menu collapses to a dra
 | T13 | isolation | POST with `number`, `branchId`, `companyId`, `totals` in the body | 400 (strict) for unknown keys, or ignored and recomputed: the number comes from the server and the branch from the header |
 | T14 | allocation | an SI + an RV allocated to it; cancel the SI; edit the RV to remove the allocation; cancel the SI | 409 HAS_LINKED_RECEIPT; then 200 |
 | T15 | money | unit | `lineCalc` worked example; 0.125 → 0.13 half-up at the cent; `qty "0.001" × 0.01`; a large amount 9,999,999.99 × 1,000; `toCents("1.005") = 101` |
-| T16 **[L3 · deferred]** | lifecycle | makerChecker on: Clerk creates a draft; Clerk posts → 403; Accountant posts → 200; Accountant creates with post:true → 403 SELF_APPROVAL | statuses |
-| T17 **[L3 · deferred]** | allocation | two RVs in parallel each allocating the full outstanding of one SI | exactly one succeeds; `paidCents ≤ total` |
-| T18 **[L3 · deferred]** | posting | a USD party SI with rate 3.6725 | local totals are per-line conversions; the voucher balances; party rows carry the fx fields |
+| T16 **[L3 · built]** | lifecycle | makerChecker on: Clerk creates a draft; Clerk posts → 403; Accountant posts → 200; Accountant creates with post:true → 403 SELF_APPROVAL | statuses |
+| T17 **[L3 · built]** | allocation | two RVs in parallel each allocating the full outstanding of one SI | exactly one succeeds; `paidCents ≤ total` |
+| T18 **[L3 · built]** | posting | a USD party SI with rate 3.6725 | local totals are per-line conversions; the voucher balances; party rows carry the fx fields |
 
 The required tests from the brief are T1, T3, T4, T5+T6, T8, T9, T10, T11. List these in the README with the command `npm test`.
 
@@ -1057,9 +1059,9 @@ Client tests (if time): `lib/money.test.ts` (same cases as T15), `AmountInput.te
 
 ---
 
-## 20. Deferred: L3 backlog (do not build now)
+## 20. L3 backlog (built)
 
-Build these only after all L1 + L2 work passes §18 and the review gates in §19. Each item already has its design in this spec, so it can be picked up later without redesign. Until then, list the unbuilt items in the README under "What is missing".
+These were built after all L1 + L2 work passed §18 and the review gates in §19. Tests: T16 and T18 (`maker-checker.test.js` and `fx.test.js`), T17 (`allocation.test.js`), `copy-bulk.test.js`, `audit-report.test.js`, `ageing-vat.test.js`. The session-expiry draft is stored per user in `sessionStorage` under the form's key (`new:<type>` or `edit:<id>:v<version>`), not `draft:<type>`. Item 8 is `.claude/commands/new-report.md`, used for both ageing and VAT.
 
 | # | L3 requirement (from the brief) | Designed in | Tests to add then |
 |---|---|---|---|

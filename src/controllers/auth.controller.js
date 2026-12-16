@@ -22,7 +22,7 @@ export async function refresh(req, res) {
 }
 
 export async function logout(req, res) {
-  await authService.logout(req.cookies?.[REFRESH_COOKIE]);
+  await authService.logout(req.cookies?.[REFRESH_COOKIE], meta(req));
   const { maxAge: _m, ...opts } = refreshCookieOptions();
   res.clearCookie(REFRESH_COOKIE, opts);
   res.status(204).end();

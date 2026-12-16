@@ -27,6 +27,14 @@ const ledgerEntrySchema = new mongoose.Schema(
     narration: { type: String, default: '' },
     isReversal: { type: Boolean, default: false },
     reversalOf: { type: ObjectId, default: null },
+    fxCurrency: { type: String, default: null, uppercase: true },
+    fxAmountCents: {
+      type: Number,
+      default: null,
+      min: 0,
+      validate: { validator: (v) => v === null || Number.isInteger(v), message: 'must be whole cents' },
+    },
+    fxRate: { type: String, default: null },
     seq: { type: Number, required: true }, // order inside the voucher
   },
   { timestamps: true },

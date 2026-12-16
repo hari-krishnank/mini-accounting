@@ -22,6 +22,13 @@ const lineSchema = new mongoose.Schema(
     netCents: cents,
     vatCents: cents,
     totalCents: cents,
+    // Entered foreign amounts; the existing fields above remain local currency cents.
+    fxRateCents: cents,
+    fxAmountCents: cents,
+    fxDiscountCents: cents,
+    fxNetCents: cents,
+    fxVatCents: cents,
+    fxTotalCents: cents,
   },
   { _id: false },
 );
@@ -38,7 +45,11 @@ const journalLineSchema = new mongoose.Schema(
 );
 
 const allocationSchema = new mongoose.Schema(
-  { invoiceId: { type: ObjectId, ref: 'Voucher', required: true }, amountCents: cents },
+  {
+    invoiceId: { type: ObjectId, ref: 'Voucher', required: true },
+    amountCents: cents,
+    fxAmountCents: cents,
+  },
   { _id: false },
 );
 
@@ -52,8 +63,8 @@ const voucherSchema = new mongoose.Schema(
     date: { type: Date, required: true }, // UTC midnight
     status: { type: String, enum: ['draft', 'posted', 'cancelled'], default: 'draft' },
     partyId: { type: ObjectId, ref: 'Party', default: null },
-    currency: { type: String, default: 'AED' }, // [L3 · deferred] FX
-    exchangeRate: { type: String, default: '1' }, // [L3 · deferred] FX
+    currency: { type: String, required: true, default: 'AED', uppercase: true },
+    exchangeRate: { type: String, required: true, default: '1' },
     narration: { type: String, default: '' },
     reference: { type: String, default: '' },
 
@@ -62,7 +73,9 @@ const voucherSchema = new mongoose.Schema(
     cashBankAccountId: { type: ObjectId, ref: 'Account', default: null },
     amountCents: cents, // RV / PV
     discountAllowedCents: cents, // RV only
-    allocations: { type: [allocationSchema], default: [] }, // L2: at most 1 (P4)
+    fxAmountCents: cents,
+    fxDiscountAllowedCents: cents,
+    allocations: { type: [allocationSchema], default: [] }, // RV / PV: the invoices it settles (L3: several)
 
     totals: {
       amountCents: cents,
@@ -72,7 +85,8 @@ const voucherSchema = new mongoose.Schema(
       roundOffCents: cents,
       totalCents: cents,
     },
-    paidCents: cents, // SI / PI: sum of linked receipts (P4)
+    paidCents: cents, // SI / PI: sum of posted allocations; gives paymentStatus (L3)
+    copiedFrom: { type: ObjectId, ref: 'Voucher', default: null }, // L3: "copy as a new draft"
 
     version: { type: Number, default: 1 },
     createdBy: { type: ObjectId, ref: 'User', required: true },
